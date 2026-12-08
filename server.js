@@ -794,17 +794,24 @@ app.post('/api/drafts/list', async (req, res) => {
       const uids = await client.search({ all: true });
       const slice = uids.slice(-limitPerAccount);
       const drafts = [];
+      let newestDate = null;
 
       for (const uid of slice) {
         try {
           const msg = await client.fetchOne(String(uid), { envelope: true, internalDate: true }, { uid: true });
           if (!msg || !msg.envelope) continue;
           const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
-          const draftDate = msg.internalDate
-            ? new Date(msg.internalDate)
-            : (msg.envelope.date ? new Date(msg.envelope.date) : null);
-          const iso = draftDate && !Number.isNaN(draftDate.getTime()) ? draftDate.toISOString() : null;
-          if (onlyToday && !isSameUtcOrLocalDay(iso)) continue;
+          const internalIso = msg.internalDate && !Number.isNaN(new Date(msg.internalDate).getTime())
+            ? new Date(msg.internalDate).toISOString()
+            : null;
+          const envIso = msg.envelope.date && !Number.isNaN(new Date(msg.envelope.date).getTime())
+            ? new Date(msg.envelope.date).toISOString()
+            : null;
+          const iso = internalIso || envIso;
+          if (iso && (!newestDate || new Date(iso) > new Date(newestDate))) {
+            newestDate = iso;
+          }
+          if (onlyToday && !isSameUtcOrLocalDay(internalIso) && !isSameUtcOrLocalDay(envIso)) continue;
 
           drafts.push({
             uid,
@@ -820,7 +827,7 @@ app.post('/api/drafts/list', async (req, res) => {
       }
 
       await client.logout();
-      return { email: user, draftsFolder, drafts: drafts.reverse(), error: null };
+      return { email: user, draftsFolder, totalInFolder: uids.length, newestDate, drafts: drafts.reverse(), error: null };
     } catch (err) {
       try { await client.logout(); } catch {}
       return { email: user, drafts: [], error: err.message };

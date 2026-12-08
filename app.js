@@ -1555,7 +1555,7 @@ ${d.body}`;
     });
   }
 
-  function renderLoadedDrafts(hasLoadedOnce = false) {
+  function renderLoadedDrafts(hasLoadedOnce = false, metaInfo = null) {
     const container = document.getElementById('loaded-drafts-container');
     const listEl = document.getElementById('loaded-drafts-list');
     const summaryEl = document.getElementById('loaded-drafts-summary');
@@ -1573,9 +1573,31 @@ ${d.body}`;
       summaryEl.textContent = onlyToday
         ? `0 drafts added today (${toDubaiDay(new Date())} Dubai time)`
         : '0 drafts found in selected accounts';
-      listEl.innerHTML = onlyToday
-        ? '<div class="helper-text" style="padding:10px;">No drafts added today in the selected accounts. Uncheck <strong>"Only send drafts added today"</strong> and click Load Drafts again to see older drafts.</div>'
-        : '<div class="helper-text" style="padding:10px;">No drafts found in the selected accounts\' Drafts folders.</div>';
+
+      const accDetails = (metaInfo && Array.isArray(metaInfo.accounts) ? metaInfo.accounts : [])
+        .map(a => {
+          if (a.error) return `<div style="color:#ef4444; font-size:0.8rem;">• ${escapeHTML(a.email)}: ${escapeHTML(a.error)}</div>`;
+          const newestStr = a.newestDate
+            ? new Date(a.newestDate).toLocaleString([], { timeZone: 'Asia/Dubai', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Dubai'
+            : 'none';
+          return `<div style="color:var(--text-muted); font-size:0.8rem;">• ${escapeHTML(a.email)}: ${a.totalInFolder || 0} total in Drafts (newest: ${escapeHTML(newestStr)})</div>`;
+        })
+        .join('');
+
+      listEl.innerHTML = `
+        <div style="padding:10px; display:flex; flex-direction:column; gap:6px;">
+          <div class="helper-text">${onlyToday ? 'No drafts matched today (Dubai time).' : 'No drafts found in the selected accounts.'}</div>
+          ${accDetails}
+          ${onlyToday ? '<button id="load-all-older-drafts-btn" class="btn btn-secondary btn-sm" type="button" style="align-self:flex-start; margin-top:4px;">Load All Drafts (Include Older)</button>' : ''}
+        </div>
+      `;
+      const loadAllBtn = document.getElementById('load-all-older-drafts-btn');
+      if (loadAllBtn) {
+        loadAllBtn.addEventListener('click', () => {
+          if (onlyTodayEl) onlyTodayEl.checked = false;
+          loadImapDrafts();
+        });
+      }
       return;
     }
 
@@ -1679,7 +1701,7 @@ ${d.body}`;
 
       state.loadedDrafts = loaded;
       applySameDayFilterToDrafts();
-      renderLoadedDrafts(true);
+      renderLoadedDrafts(true, data);
 
       if (badge) badge.textContent = `${loaded.length} Drafts Ready`;
       if (errors.length > 0) {
