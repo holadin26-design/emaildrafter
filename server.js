@@ -203,6 +203,7 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
 
   const summary = [];
   const warnings = [];
+  const batchDrafts = [];
 
   const accountLeadMap = new Map();
   accounts.forEach(acc => {
@@ -286,6 +287,7 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
 
         await client.append(draftsFolder, rawMime1, ['\\Draft']);
         draftsAdded++;
+        batchDrafts.push({ accountEmail: user, toEmail, subject, messageId: msgId1 });
 
         if (twoDraftsPerLead && secondTemplate && secondTemplate.body && secondTemplate.body.trim()) {
           const customSubj2 = secondTemplate.subject ? fillTemplateVars(secondTemplate.subject, ctx).trim() : '';
@@ -322,6 +324,7 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
 
           await client.append(draftsFolder, rawMime2, ['\\Draft']);
           draftsAdded++;
+          batchDrafts.push({ accountEmail: user, toEmail, subject: subject2, messageId: msgId2 });
         }
 
         DB.updateLeadDraftAccount(lead.id, accId);
@@ -336,10 +339,20 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
   }
 
   DB.updateCampaignDraftBreakdown(id, summary);
+  const latestBatch = batchDrafts.length > 0
+    ? DB.saveLatestDraftBatch({
+        campaignId: id,
+        title: campaign.title,
+        accounts: summary.filter(s => s.status === 'success').map(s => s.email),
+        drafts: batchDrafts
+      })
+    : null;
+
   return res.json({
     success: true,
     message: `Generated ${summary.reduce((a, b) => a + b.draftsAdded, 0)} drafts.`,
     summary,
+    latestBatch,
     warnings: warnings.length > 0 ? warnings : undefined
   });
 });
@@ -767,12 +780,43 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function buildLatestBatchMatcher(batch) {
+  if (!batch || !Array.isArray(batch.drafts) || batch.drafts.length === 0) return null;
+  const msgIds = new Set(batch.drafts.map(d => d.messageId).filter(Boolean));
+  const fallbackKeys = new Set(
+    batch.drafts.map(d => `${(d.accountEmail || '').toLowerCase()}|${(d.toEmail || '').toLowerCase()}|${d.subject || ''}`)
+  );
+  const allowedAccounts = new Set((batch.accounts || []).map(a => a.toLowerCase()));
+  return {
+    allowedAccounts,
+    matches(accountEmail, msg) {
+      const accLower = (accountEmail || '').toLowerCase();
+      if (allowedAccounts.size > 0 && !allowedAccounts.has(accLower)) return false;
+      const mid = msg?.envelope?.messageId;
+      if (mid && msgIds.has(mid)) return true;
+      const toStr = (msg?.envelope?.to || []).map(t => (t.address || '').toLowerCase()).filter(Boolean).join(', ');
+      const subj = msg?.envelope?.subject || '';
+      return fallbackKeys.has(`${accLower}|${toStr}|${subj}`);
+    }
+  };
+}
+
+app.get('/api/drafts/latest-batch', (req, res) => {
+  return res.json({ success: true, batch: DB.getLatestDraftBatch() });
+});
+
 // List drafts currently in IMAP Drafts folders for selected accounts
 app.post('/api/drafts/list', async (req, res) => {
-  const { imapCredentials = [], limitPerAccount = 50, onlyToday = false } = req.body || {};
-  const accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
+  const { imapCredentials = [], limitPerAccount = 50, onlyToday = false, latestBatchOnly = false } = req.body || {};
+  let accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
   if (!accounts || accounts.length === 0) {
     return res.status(400).json({ error: 'No sender accounts selected or configured.' });
+  }
+
+  const batchMatcher = latestBatchOnly ? buildLatestBatchMatcher(DB.getLatestDraftBatch()) : null;
+  if (batchMatcher && batchMatcher.allowedAccounts.size > 0) {
+    const filteredAccs = accounts.filter(a => batchMatcher.allowedAccounts.has((a.user || a.email || '').trim().toLowerCase()));
+    if (filteredAccs.length > 0) accounts = filteredAccs;
   }
 
   const results = await Promise.all(accounts.map(async (account) => {
@@ -822,6 +866,7 @@ app.post('/api/drafts/list', async (req, res) => {
               newestDate = iso;
             }
             if (onlyToday && !isSameUtcOrLocalDay(internalIso) && !isSameUtcOrLocalDay(envIso)) continue;
+            if (batchMatcher && !batchMatcher.matches(user, msg)) continue;
 
             drafts.push({
               uid: msg.uid,
@@ -1103,13 +1148,20 @@ app.post('/api/drafts/start-job', async (req, res) => {
     items = null,
     delayMs = 2000,
     onlyToday = true,
+    latestBatchOnly = false,
     deleteAfterSend = true,
     tzOffsetMinutes = 0
   } = req.body || {};
 
-  const accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
+  let accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
   if (!accounts || accounts.length === 0) {
     return res.status(400).json({ success: false, error: 'No sender accounts selected or configured.' });
+  }
+
+  const batchMatcher = latestBatchOnly ? buildLatestBatchMatcher(DB.getLatestDraftBatch()) : null;
+  if (batchMatcher && batchMatcher.allowedAccounts.size > 0) {
+    const filteredAccs = accounts.filter(a => batchMatcher.allowedAccounts.has((a.user || a.email || '').trim().toLowerCase()));
+    if (filteredAccs.length > 0) accounts = filteredAccs;
   }
 
   const accountMap = new Map();
@@ -1169,6 +1221,7 @@ app.post('/api/drafts/start-job', async (req, res) => {
                 : null;
               const iso = internalIso || envIso;
               if (onlyToday && !isSameUtcOrLocalDay(internalIso) && !isSameUtcOrLocalDay(envIso)) continue;
+              if (batchMatcher && !batchMatcher.matches(user, msg)) continue;
 
               queueItems.push({
                 accountEmail: user,

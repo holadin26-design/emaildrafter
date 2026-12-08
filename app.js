@@ -756,6 +756,9 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
 
       // Render Breakdown Widget
       renderImapBreakdown(saveData.summary, rows.length);
+      if (saveData.latestBatch && typeof applyLatestBatchSelection === 'function') {
+        applyLatestBatchSelection(saveData.latestBatch);
+      }
       if (enableTracking) loadTrackingStats();
       showToast(`Drafts created directly in IMAP mailboxes!`, 'success');
 
@@ -1660,12 +1663,14 @@ ${d.body}`;
 
     const onlyTodayEl = document.getElementById('only-today-drafts');
     const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
+    const onlyLatestEl = document.getElementById('only-latest-batch-drafts');
+    const latestBatchOnly = onlyLatestEl ? onlyLatestEl.checked : true;
 
     try {
       const res = await fetch(`${API_BASE_URL}/drafts/list`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 50, onlyToday })
+        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 50, onlyToday, latestBatchOnly })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -1828,10 +1833,12 @@ ${d.body}`;
     const delayInput = document.getElementById('send-delay-seconds');
     const deleteCheckbox = document.getElementById('delete-draft-after-send');
     const onlyTodayEl = document.getElementById('only-today-drafts');
+    const onlyLatestEl = document.getElementById('only-latest-batch-drafts');
     const delaySec = Math.max(0, Number(delayInput ? delayInput.value : 2) || 2);
     const delayMs = Math.round(delaySec * 1000);
     const deleteAfterSend = deleteCheckbox ? deleteCheckbox.checked : true;
     const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
+    const latestBatchOnly = onlyLatestEl ? onlyLatestEl.checked : true;
 
     let itemsPayload = null;
     if (state.loadedDrafts.length > 0) {
@@ -1861,6 +1868,7 @@ ${d.body}`;
           items: itemsPayload,
           delayMs,
           onlyToday,
+          latestBatchOnly,
           deleteAfterSend,
           tzOffsetMinutes: new Date().getTimezoneOffset()
         })
@@ -2009,7 +2017,38 @@ ${d.body}`;
     }
   }
 
+  function applyLatestBatchSelection(batch) {
+    if (!batch || !Array.isArray(batch.accounts) || batch.accounts.length === 0) return;
+    const allowed = new Set(batch.accounts.map(a => String(a || '').trim().toLowerCase()));
+    state.accounts.forEach(acc => {
+      acc.sendSelected = allowed.has((acc.email || '').trim().toLowerCase());
+    });
+    state.loadedDrafts = [];
+    saveAccounts();
+    renderLoadedDrafts(false);
+  }
+
+  async function syncLatestDraftedAccounts(showToastMsg = false) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/drafts/latest-batch`);
+      const data = await res.json();
+      if (data.success && data.batch) {
+        applyLatestBatchSelection(data.batch);
+        if (showToastMsg) {
+          showToast(`Selected ${data.batch.accounts.length} account(s) from latest drafted batch (${data.batch.drafts?.length || 0} leads).`, 'success');
+        }
+      } else if (showToastMsg) {
+        showToast('No latest drafted batch found yet. Save drafts first.', 'info');
+      }
+    } catch {}
+  }
+
   function setupSendDraftsAndDailySentListeners() {
+    const latestAccountsBtn = document.getElementById('select-latest-drafted-accounts-btn');
+    if (latestAccountsBtn) {
+      latestAccountsBtn.addEventListener('click', () => syncLatestDraftedAccounts(true));
+    }
+
     const sendSelectAllBtn = document.getElementById('send-select-all-btn');
     if (sendSelectAllBtn) {
       sendSelectAllBtn.addEventListener('click', () => {
@@ -2080,6 +2119,7 @@ ${d.body}`;
     if (refreshSentLogBtn) refreshSentLogBtn.addEventListener('click', loadDailySentEmails);
 
     renderSendAccounts();
+    syncLatestDraftedAccounts(false);
     pollBackgroundSendJob();
   }
 

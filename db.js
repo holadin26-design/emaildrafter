@@ -17,7 +17,8 @@ let memoryStore = {
   leads: [],
   followups: [],
   tracking: [],
-  sent_emails: []
+  sent_emails: [],
+  latest_draft_batch: null
 };
 
 const EMAIL_REGEX = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
@@ -81,6 +82,7 @@ function readDB() {
       if (!parsed.followups) parsed.followups = [];
       if (!parsed.tracking) parsed.tracking = [];
       if (!parsed.sent_emails) parsed.sent_emails = [];
+      if (parsed.latest_draft_batch === undefined) parsed.latest_draft_batch = null;
       memoryStore = parsed;
     }
   } catch (err) {
@@ -552,5 +554,28 @@ module.exports = {
       days,
       emails: list
     };
+  },
+
+  saveLatestDraftBatch({ campaignId, title, accounts = [], drafts = [] }) {
+    const data = readDB();
+    data.latest_draft_batch = {
+      campaignId: campaignId || null,
+      title: title || '',
+      createdAt: new Date().toISOString(),
+      accounts: Array.from(new Set(accounts.map(a => String(a || '').trim().toLowerCase()).filter(Boolean))),
+      drafts: drafts.map(d => ({
+        accountEmail: (d.accountEmail || '').trim().toLowerCase(),
+        toEmail: (d.toEmail || '').trim().toLowerCase(),
+        subject: d.subject || '',
+        messageId: d.messageId || null
+      }))
+    };
+    writeDB(data);
+    return data.latest_draft_batch;
+  },
+
+  getLatestDraftBatch() {
+    const data = readDB();
+    return data.latest_draft_batch || null;
   }
 };
