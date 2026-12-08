@@ -1624,11 +1624,14 @@ ${d.body}`;
     }
     if (badge) badge.textContent = 'Loading...';
 
+    const onlyTodayEl = document.getElementById('only-today-drafts');
+    const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
+
     try {
       const res = await fetch(`${API_BASE_URL}/drafts/list`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 50 })
+        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 50, onlyToday })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {

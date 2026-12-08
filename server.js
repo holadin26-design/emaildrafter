@@ -769,7 +769,7 @@ function sleep(ms) {
 
 // List drafts currently in IMAP Drafts folders for selected accounts
 app.post('/api/drafts/list', async (req, res) => {
-  const { imapCredentials = [], limitPerAccount = 50 } = req.body || {};
+  const { imapCredentials = [], limitPerAccount = 50, onlyToday = false } = req.body || {};
   const accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
   if (!accounts || accounts.length === 0) {
     return res.status(400).json({ error: 'No sender accounts selected or configured.' });
@@ -805,12 +805,15 @@ app.post('/api/drafts/list', async (req, res) => {
           const draftDate = msg.internalDate
             ? new Date(msg.internalDate)
             : (msg.envelope.date ? new Date(msg.envelope.date) : null);
+          const iso = draftDate && !Number.isNaN(draftDate.getTime()) ? draftDate.toISOString() : null;
+          if (onlyToday && !isSameUtcOrLocalDay(iso)) continue;
+
           drafts.push({
             uid,
             accountEmail: user,
             to: toList.join(', '),
             subject: msg.envelope.subject || '(No Subject)',
-            date: draftDate && !Number.isNaN(draftDate.getTime()) ? draftDate.toISOString() : null,
+            date: iso,
             messageId: msg.envelope.messageId || null
           });
         } catch {
