@@ -791,38 +791,49 @@ app.post('/api/drafts/list', async (req, res) => {
       const draftsFolder = await detectDraftsMailbox(client);
       await client.mailboxOpen(draftsFolder, { readOnly: true });
 
-      const uids = await client.search({ all: true });
+      let uids = [];
+      if (onlyToday) {
+        try {
+          uids = await client.search({ since: new Date(Date.now() - 2 * 86400000) }, { uid: true });
+        } catch {
+          uids = await client.search({ all: true }, { uid: true });
+        }
+      } else {
+        uids = await client.search({ all: true }, { uid: true });
+      }
+      uids.sort((a, b) => a - b);
       const slice = uids.slice(-limitPerAccount);
       const drafts = [];
       let newestDate = null;
 
-      for (const uid of slice) {
-        try {
-          const msg = await client.fetchOne(String(uid), { envelope: true, internalDate: true }, { uid: true });
-          if (!msg || !msg.envelope) continue;
-          const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
-          const internalIso = msg.internalDate && !Number.isNaN(new Date(msg.internalDate).getTime())
-            ? new Date(msg.internalDate).toISOString()
-            : null;
-          const envIso = msg.envelope.date && !Number.isNaN(new Date(msg.envelope.date).getTime())
-            ? new Date(msg.envelope.date).toISOString()
-            : null;
-          const iso = internalIso || envIso;
-          if (iso && (!newestDate || new Date(iso) > new Date(newestDate))) {
-            newestDate = iso;
-          }
-          if (onlyToday && !isSameUtcOrLocalDay(internalIso) && !isSameUtcOrLocalDay(envIso)) continue;
+      if (slice.length > 0) {
+        for await (const msg of client.fetch(slice.join(','), { envelope: true, internalDate: true, uid: true }, { uid: true })) {
+          try {
+            if (!msg || !msg.envelope) continue;
+            const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
+            const internalIso = msg.internalDate && !Number.isNaN(new Date(msg.internalDate).getTime())
+              ? new Date(msg.internalDate).toISOString()
+              : null;
+            const envIso = msg.envelope.date && !Number.isNaN(new Date(msg.envelope.date).getTime())
+              ? new Date(msg.envelope.date).toISOString()
+              : null;
+            const iso = internalIso || envIso;
+            if (iso && (!newestDate || new Date(iso) > new Date(newestDate))) {
+              newestDate = iso;
+            }
+            if (onlyToday && !isSameUtcOrLocalDay(internalIso) && !isSameUtcOrLocalDay(envIso)) continue;
 
-          drafts.push({
-            uid,
-            accountEmail: user,
-            to: toList.join(', '),
-            subject: msg.envelope.subject || '(No Subject)',
-            date: iso,
-            messageId: msg.envelope.messageId || null
-          });
-        } catch {
-          // skip unreadable draft
+            drafts.push({
+              uid: msg.uid,
+              accountEmail: user,
+              to: toList.join(', '),
+              subject: msg.envelope.subject || '(No Subject)',
+              date: iso,
+              messageId: msg.envelope.messageId || null
+            });
+          } catch {
+            // skip unreadable draft
+          }
         }
       }
 
@@ -1132,29 +1143,44 @@ app.post('/api/drafts/start-job', async (req, res) => {
         await client.connect();
         const draftsFolder = await detectDraftsMailbox(client);
         await client.mailboxOpen(draftsFolder, { readOnly: true });
-        const uids = await client.search({ all: true });
-        for (const uid of uids.slice(-50)) {
+        let uids = [];
+        if (onlyToday) {
           try {
-            const msg = await client.fetchOne(String(uid), { envelope: true, internalDate: true }, { uid: true });
-            if (!msg?.envelope) continue;
-            const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
-            if (toList.length === 0) continue;
-            const draftDate = msg.internalDate
-              ? new Date(msg.internalDate)
-              : (msg.envelope.date ? new Date(msg.envelope.date) : null);
-            const iso = draftDate && !Number.isNaN(draftDate.getTime()) ? draftDate.toISOString() : null;
-            if (onlyToday && !isSameUtcOrLocalDay(iso, tzOffsetMinutes)) continue;
+            uids = await client.search({ since: new Date(Date.now() - 2 * 86400000) }, { uid: true });
+          } catch {
+            uids = await client.search({ all: true }, { uid: true });
+          }
+        } else {
+          uids = await client.search({ all: true }, { uid: true });
+        }
+        uids.sort((a, b) => a - b);
+        const slice = uids.slice(-50);
+        if (slice.length > 0) {
+          for await (const msg of client.fetch(slice.join(','), { envelope: true, internalDate: true, uid: true }, { uid: true })) {
+            try {
+              if (!msg?.envelope) continue;
+              const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
+              if (toList.length === 0) continue;
+              const internalIso = msg.internalDate && !Number.isNaN(new Date(msg.internalDate).getTime())
+                ? new Date(msg.internalDate).toISOString()
+                : null;
+              const envIso = msg.envelope.date && !Number.isNaN(new Date(msg.envelope.date).getTime())
+                ? new Date(msg.envelope.date).toISOString()
+                : null;
+              const iso = internalIso || envIso;
+              if (onlyToday && !isSameUtcOrLocalDay(internalIso) && !isSameUtcOrLocalDay(envIso)) continue;
 
-            queueItems.push({
-              accountEmail: user,
-              uid,
-              to: toList.join(', '),
-              subject: msg.envelope.subject || '(No Subject)',
-              date: iso,
-              status: 'queued',
-              error: null
-            });
-          } catch {}
+              queueItems.push({
+                accountEmail: user,
+                uid: msg.uid,
+                to: toList.join(', '),
+                subject: msg.envelope.subject || '(No Subject)',
+                date: iso,
+                status: 'queued',
+                error: null
+              });
+            } catch {}
+          }
         }
         await client.logout();
       } catch (err) {
@@ -1263,7 +1289,8 @@ app.post('/api/sent-emails/sync', async (req, res) => {
       const sentFolder = await detectSentMailbox(client);
       await client.mailboxOpen(sentFolder, { readOnly: true });
 
-      const uids = await client.search({ all: true });
+      const uids = await client.search({ all: true }, { uid: true });
+      uids.sort((a, b) => a - b);
       const slice = uids.slice(-maxEmailsPerAccount);
 
       for (const uid of slice) {
