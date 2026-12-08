@@ -1081,44 +1081,55 @@ function isSameUtcOrLocalDay(isoStr) {
 
 async function runDraftSendJob(accountMap, delayMs, deleteAfterSend) {
   try {
-    for (let i = 0; i < draftSendJob.items.length; i++) {
-      if (draftSendJob.status === 'stopping') {
-        draftSendJob.status = 'stopped';
-        draftSendJob.statusText = `Stopped by user (${draftSendJob.sentCount} sent).`;
-        draftSendJob.finishedAt = new Date().toISOString();
-        return;
-      }
-
-      const item = draftSendJob.items[i];
-      const account = accountMap.get((item.accountEmail || '').toLowerCase());
-      item.status = 'sending';
-      draftSendJob.currentAccount = item.accountEmail;
-      draftSendJob.currentTo = item.to;
-      draftSendJob.currentSubject = item.subject;
-      draftSendJob.statusText = `Sending from ${item.accountEmail} → ${item.to}...`;
-
-      try {
-        if (!account) throw new Error(`Credentials missing for ${item.accountEmail}`);
-        await sendSingleImapDraft(account, item.uid, deleteAfterSend);
-        item.status = 'sent';
-        draftSendJob.sentCount++;
-      } catch (err) {
-        item.status = 'failed';
-        item.error = err.message;
-        draftSendJob.failedCount++;
-      }
-
-      draftSendJob.processed++;
-
-      if (i < draftSendJob.items.length - 1 && draftSendJob.status !== 'stopping' && delayMs > 0) {
-        draftSendJob.statusText = `Sent ${draftSendJob.sentCount}/${draftSendJob.total}. Waiting ${(delayMs / 1000).toFixed(1)}s before next send...`;
-        await sleep(delayMs);
-      }
+    // Group items by account so all selected accounts send in parallel,
+    // while each account respects delayMs (2s) between its own sends.
+    const byAccount = new Map();
+    for (const item of draftSendJob.items) {
+      const key = (item.accountEmail || '').toLowerCase();
+      if (!byAccount.has(key)) byAccount.set(key, []);
+      byAccount.get(key).push(item);
     }
+
+    const totalAccounts = byAccount.size;
+    draftSendJob.statusText = `Sending in parallel across ${totalAccounts} account(s) (${(delayMs / 1000).toFixed(1)}s delay per account)...`;
+
+    await Promise.all(Array.from(byAccount.entries()).map(async ([accKey, accItems]) => {
+      const account = accountMap.get(accKey);
+      for (let i = 0; i < accItems.length; i++) {
+        if (draftSendJob.status === 'stopping') return;
+
+        const item = accItems[i];
+        item.status = 'sending';
+        draftSendJob.currentAccount = item.accountEmail;
+        draftSendJob.currentTo = item.to;
+        draftSendJob.currentSubject = item.subject;
+        draftSendJob.statusText = `Parallel (${totalAccounts} accs): ${draftSendJob.sentCount}/${draftSendJob.total} sent — sending ${item.accountEmail} → ${item.to}...`;
+
+        try {
+          if (!account) throw new Error(`Credentials missing for ${item.accountEmail}`);
+          await sendSingleImapDraft(account, item.uid, deleteAfterSend);
+          item.status = 'sent';
+          draftSendJob.sentCount++;
+        } catch (err) {
+          item.status = 'failed';
+          item.error = err.message;
+          draftSendJob.failedCount++;
+        }
+
+        draftSendJob.processed++;
+
+        if (i < accItems.length - 1 && draftSendJob.status !== 'stopping' && delayMs > 0) {
+          draftSendJob.statusText = `Parallel (${totalAccounts} accs): ${draftSendJob.sentCount}/${draftSendJob.total} sent (${(delayMs / 1000).toFixed(1)}s delay per account)...`;
+          await sleep(delayMs);
+        }
+      }
+    }));
 
     draftSendJob.status = draftSendJob.status === 'stopping' ? 'stopped' : 'completed';
     draftSendJob.finishedAt = new Date().toISOString();
-    draftSendJob.statusText = `Finished: ${draftSendJob.sentCount} sent${draftSendJob.failedCount ? `, ${draftSendJob.failedCount} failed` : ''}.`;
+    draftSendJob.statusText = draftSendJob.status === 'stopped'
+      ? `Stopped by user (${draftSendJob.sentCount} sent).`
+      : `Finished: ${draftSendJob.sentCount} sent${draftSendJob.failedCount ? `, ${draftSendJob.failedCount} failed` : ''}.`;
   } catch (err) {
     draftSendJob.status = 'error';
     draftSendJob.finishedAt = new Date().toISOString();
