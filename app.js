@@ -1472,11 +1472,22 @@ ${d.body}`;
   }
 
   // --- SEND DRAFTS (2s DELAY) & DAILY SENT EMAILS ---
+  function toDubaiDay(dateInput) {
+    if (!dateInput) return null;
+    const d = new Date(dateInput);
+    if (Number.isNaN(d.getTime())) return null;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dubai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(d);
+  }
+
   function isSameLocalDay(isoStr) {
-    if (!isoStr) return false;
-    const d = new Date(isoStr);
-    if (Number.isNaN(d.getTime())) return false;
-    return d.toDateString() === new Date().toDateString();
+    const dDay = toDubaiDay(isoStr);
+    if (!dDay) return false;
+    return dDay === toDubaiDay(new Date());
   }
 
   function applySameDayFilterToDrafts() {
@@ -1832,8 +1843,8 @@ ${d.body}`;
   }
 
   function formatDayLabel(dayStr) {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const yestStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const todayStr = toDubaiDay(new Date());
+    const yestStr = toDubaiDay(Date.now() - 86400000);
     if (dayStr === todayStr) return `Today (${dayStr})`;
     if (dayStr === yestStr) return `Yesterday (${dayStr})`;
     return dayStr;
@@ -1860,7 +1871,7 @@ ${d.body}`;
       const data = await res.json();
       if (!data.success) return;
 
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = toDubaiDay(new Date());
       const days = data.days || [];
       const todayBucket = days.find(d => d.day === todayStr);
       const todayCount = todayBucket ? todayBucket.count : 0;
@@ -1894,7 +1905,7 @@ ${d.body}`;
           .join(' ');
 
         const rowsHtml = (dayGroup.emails || []).map(em => {
-          const timeStr = em.sent_at ? new Date(em.sent_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+          const timeStr = em.sent_at ? new Date(em.sent_at).toLocaleTimeString([], { timeZone: 'Asia/Dubai', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
           return `
             <div style="display:grid; grid-template-columns: 78px 1fr 1fr 1.2fr; gap:8px; padding:7px 10px; border-top:1px solid var(--border-color); font-size:0.8rem; align-items:center;">
               <span style="color:var(--text-dim); font-family:var(--font-mono); font-size:0.74rem;">${escapeHTML(timeStr)}</span>

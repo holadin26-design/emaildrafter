@@ -467,7 +467,6 @@ module.exports = {
 
     const isoDate = sentAt ? new Date(sentAt).toISOString() : new Date().toISOString();
     const accLower = (accountEmail || '').trim().toLowerCase();
-    const toLower = (toEmail || '').trim().toLowerCase();
 
     // Deduplicate if same messageId + account already logged
     if (messageId) {
@@ -477,6 +476,13 @@ module.exports = {
       if (existing) return { record: existing, inserted: false };
     }
 
+    const dubaiDay = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dubai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date(isoDate));
+
     const rec = {
       id: `sent_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       account_email: (accountEmail || '').trim(),
@@ -484,7 +490,7 @@ module.exports = {
       subject: subject || '(No Subject)',
       message_id: messageId || null,
       sent_at: isoDate,
-      day: isoDate.slice(0, 10),
+      day: dubaiDay,
       source: source || 'draft_send'
     };
 
@@ -509,10 +515,22 @@ module.exports = {
     // Sort newest first
     list.sort((a, b) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime());
 
-    // Group by day (YYYY-MM-DD)
+    const toDubaiDay = (iso) => {
+      if (!iso) return 'unknown';
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return 'unknown';
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dubai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(dt);
+    };
+
+    // Group by day (YYYY-MM-DD in Asia/Dubai)
     const dayMap = new Map();
     for (const item of list) {
-      const d = item.day || (item.sent_at ? item.sent_at.slice(0, 10) : 'unknown');
+      const d = item.sent_at ? toDubaiDay(item.sent_at) : (item.day || 'unknown');
       if (!dayMap.has(d)) {
         dayMap.set(d, { day: d, count: 0, accounts: {}, emails: [] });
       }
@@ -526,7 +544,7 @@ module.exports = {
     let days = Array.from(dayMap.values()).sort((a, b) => b.day.localeCompare(a.day));
     if (day) {
       days = days.filter(d => d.day === day);
-      list = list.filter(e => (e.day || (e.sent_at ? e.sent_at.slice(0, 10) : '')) === day);
+      list = list.filter(e => (e.sent_at ? toDubaiDay(e.sent_at) : (e.day || '')) === day);
     }
 
     return {

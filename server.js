@@ -996,14 +996,22 @@ function getPublicJobStatus() {
   };
 }
 
-function isSameUtcOrLocalDay(isoStr, tzOffsetMinutes = 0) {
-  if (!isoStr) return false;
-  const d = new Date(isoStr);
-  if (Number.isNaN(d.getTime())) return false;
-  const now = new Date();
-  const shiftedD = new Date(d.getTime() - tzOffsetMinutes * 60000);
-  const shiftedNow = new Date(now.getTime() - tzOffsetMinutes * 60000);
-  return shiftedD.toISOString().slice(0, 10) === shiftedNow.toISOString().slice(0, 10);
+function toDubaiDay(dateInput) {
+  if (!dateInput) return null;
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Dubai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(d);
+}
+
+function isSameUtcOrLocalDay(isoStr) {
+  const dDay = toDubaiDay(isoStr);
+  if (!dDay) return false;
+  return dDay === toDubaiDay(new Date());
 }
 
 async function runDraftSendJob(accountMap, delayMs, deleteAfterSend) {
