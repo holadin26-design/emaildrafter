@@ -1676,31 +1676,10 @@ ${d.body}`;
     }
   }
 
-  async function sendImapDrafts() {
-    if (state.isSendingDrafts) return;
+  let jobPollTimer = null;
 
-    const selected = getSendSelectedAccounts();
-    if (selected.length === 0) {
-      showToast('Please select at least 1 account to send drafts from.', 'info');
-      return;
-    }
-
-    if (state.loadedDrafts.length === 0) {
-      await loadImapDrafts();
-    }
-
-    const queue = state.loadedDrafts.filter(d => d.checked && d.status !== 'sent');
-    if (queue.length === 0) {
-      showToast('No queued drafts to send. Load drafts or check at least 1 draft.', 'info');
-      return;
-    }
-
-    const delayInput = document.getElementById('send-delay-seconds');
-    const deleteCheckbox = document.getElementById('delete-draft-after-send');
-    const delaySec = Math.max(0, Number(delayInput ? delayInput.value : 2) || 2);
-    const delayMs = Math.round(delaySec * 1000);
-    const deleteAfterSend = deleteCheckbox ? deleteCheckbox.checked : true;
-
+  function applyJobStatusToUI(job) {
+    if (!job) return;
     const sendBtn = document.getElementById('send-imap-drafts-btn');
     const stopBtn = document.getElementById('stop-send-drafts-btn');
     const loadBtn = document.getElementById('load-imap-drafts-btn');
@@ -1710,84 +1689,146 @@ ${d.body}`;
     const progressCount = document.getElementById('send-progress-count');
     const progressBar = document.getElementById('send-progress-bar');
 
-    state.isSendingDrafts = true;
-    state.stopSendingRequested = false;
-    if (sendBtn) sendBtn.disabled = true;
-    if (loadBtn) loadBtn.disabled = true;
-    if (stopBtn) stopBtn.classList.remove('hidden');
-    if (progressBox) progressBox.classList.remove('hidden');
-    if (badge) badge.textContent = 'Sending...';
+    const isRunning = job.status === 'running' || job.status === 'stopping';
+    state.isSendingDrafts = isRunning;
 
-    let sentOk = 0;
-    let failedCount = 0;
+    if (sendBtn) sendBtn.disabled = isRunning;
+    if (loadBtn) loadBtn.disabled = isRunning;
+    if (stopBtn) stopBtn.classList.toggle('hidden', !isRunning);
 
-    for (let i = 0; i < queue.length; i++) {
-      if (state.stopSendingRequested) {
-        if (progressText) progressText.textContent = `Stopped by user (${sentOk} sent).`;
-        break;
-      }
+    if (job.total > 0 && progressBox) {
+      progressBox.classList.remove('hidden');
+      if (progressText) progressText.textContent = job.statusText || 'Running in background on VPS...';
+      if (progressCount) progressCount.textContent = `${job.processed} / ${job.total}`;
+      if (progressBar) progressBar.style.width = `${Math.round((job.processed / job.total) * 100)}%`;
+    }
 
-      const item = queue[i];
-      item.status = 'sending';
-      renderLoadedDrafts();
+    if (badge) {
+      if (job.status === 'running') badge.textContent = `Sending (${job.processed}/${job.total})`;
+      else if (job.status === 'stopping') badge.textContent = 'Stopping...';
+      else if (job.status === 'completed') badge.textContent = `Done (${job.sentCount} sent)`;
+      else if (job.status === 'stopped') badge.textContent = `Stopped (${job.sentCount} sent)`;
+      else if (job.status === 'error') badge.textContent = 'Error';
+    }
 
-      if (progressText) {
-        progressText.textContent = `Sending from ${item.accountEmail} → ${item.to}...`;
-      }
-      if (progressCount) {
-        progressCount.textContent = `${i + 1} / ${queue.length}`;
-      }
-      if (progressBar) {
-        progressBar.style.width = `${Math.round(((i) / queue.length) * 100)}%`;
-      }
-
-      try {
-        const res = await fetch(`${API_BASE_URL}/drafts/send-one`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            account: item.account,
-            uid: item.uid,
-            deleteAfterSend
-          })
+    if (Array.isArray(job.items) && job.items.length > 0) {
+      const statusMap = new Map(job.items.map(it => [`${(it.accountEmail || '').toLowerCase()}:${it.uid}`, it]));
+      if (state.loadedDrafts.length > 0) {
+        state.loadedDrafts.forEach(d => {
+          const match = statusMap.get(`${(d.accountEmail || '').toLowerCase()}:${d.uid}`);
+          if (match) {
+            d.status = match.status === 'queued' ? 'pending' : match.status;
+            d.error = match.error || null;
+            if (match.status === 'sent') d.checked = false;
+          }
         });
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          throw new Error(data.error || 'Send failed');
-        }
-        item.status = 'sent';
-        item.checked = false;
-        sentOk++;
-        loadDailySentEmails();
-      } catch (err) {
-        item.status = 'failed';
-        item.error = err.message;
-        failedCount++;
+      } else {
+        state.loadedDrafts = job.items.map(it => ({
+          accountEmail: it.accountEmail,
+          uid: it.uid,
+          to: it.to,
+          subject: it.subject,
+          date: it.date,
+          isToday: isSameLocalDay(it.date),
+          checked: it.status === 'queued',
+          status: it.status === 'queued' ? 'pending' : it.status,
+          error: it.error || null
+        }));
       }
-
       renderLoadedDrafts();
-      if (progressBar) {
-        progressBar.style.width = `${Math.round(((i + 1) / queue.length) * 100)}%`;
-      }
+    }
+  }
 
-      if (i < queue.length - 1 && !state.stopSendingRequested && delayMs > 0) {
-        if (progressText) {
-          progressText.textContent = `Sent ${sentOk}/${queue.length}. Waiting ${delaySec}s before next send...`;
+  async function pollBackgroundSendJob() {
+    try {
+      const res = await fetch(`${API_BASE_URL}/drafts/job-status`);
+      const data = await res.json();
+      if (!data.success || !data.job) return;
+
+      const job = data.job;
+      applyJobStatusToUI(job);
+
+      if (job.status === 'running' || job.status === 'stopping') {
+        loadDailySentEmails();
+        if (!jobPollTimer) {
+          jobPollTimer = setTimeout(() => {
+            jobPollTimer = null;
+            pollBackgroundSendJob();
+          }, 1200);
         }
-        await new Promise(resolve => setTimeout(resolve, delayMs));
+      } else if (job.status !== 'idle') {
+        loadDailySentEmails();
+        if (jobPollTimer) {
+          clearTimeout(jobPollTimer);
+          jobPollTimer = null;
+        }
       }
+    } catch {
+      // ignore transient poll errors
+    }
+  }
+
+  async function sendImapDrafts() {
+    if (state.isSendingDrafts) return;
+
+    const selected = getSendSelectedAccounts();
+    if (selected.length === 0) {
+      showToast('Please select at least 1 account to send drafts from.', 'info');
+      return;
     }
 
-    state.isSendingDrafts = false;
-    if (sendBtn) sendBtn.disabled = false;
-    if (loadBtn) loadBtn.disabled = false;
-    if (stopBtn) stopBtn.classList.add('hidden');
-    if (badge) badge.textContent = state.stopSendingRequested ? 'Stopped' : 'Done';
-    if (progressText && !state.stopSendingRequested) {
-      progressText.textContent = `Finished: ${sentOk} sent${failedCount ? `, ${failedCount} failed` : ''}.`;
+    const delayInput = document.getElementById('send-delay-seconds');
+    const deleteCheckbox = document.getElementById('delete-draft-after-send');
+    const onlyTodayEl = document.getElementById('only-today-drafts');
+    const delaySec = Math.max(0, Number(delayInput ? delayInput.value : 2) || 2);
+    const delayMs = Math.round(delaySec * 1000);
+    const deleteAfterSend = deleteCheckbox ? deleteCheckbox.checked : true;
+    const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
+
+    let itemsPayload = null;
+    if (state.loadedDrafts.length > 0) {
+      const queued = state.loadedDrafts.filter(d => d.checked && d.status !== 'sent');
+      if (queued.length === 0) {
+        showToast('No queued drafts to send. Check at least 1 draft or reload drafts.', 'info');
+        return;
+      }
+      itemsPayload = queued.map(d => ({
+        accountEmail: d.accountEmail,
+        uid: d.uid,
+        to: d.to,
+        subject: d.subject,
+        date: d.date
+      }));
     }
 
-    showToast(`Sent ${sentOk} draft(s)${failedCount ? `, ${failedCount} failed` : ''}.`, sentOk > 0 ? 'success' : 'info');
+    const sendBtn = document.getElementById('send-imap-drafts-btn');
+    if (sendBtn) sendBtn.disabled = true;
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/drafts/start-job`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imapCredentials: selected,
+          items: itemsPayload,
+          delayMs,
+          onlyToday,
+          deleteAfterSend,
+          tzOffsetMinutes: new Date().getTimezoneOffset()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to start background send job');
+      }
+
+      applyJobStatusToUI(data.job);
+      showToast(`Started background send on VPS (${data.job.total} draft(s), ${delaySec}s delay). You can safely close this tab.`, 'success');
+      pollBackgroundSendJob();
+    } catch (err) {
+      if (sendBtn) sendBtn.disabled = false;
+      showToast(`Send Drafts Error: ${err.message}`, 'info');
+    }
   }
 
   function formatDayLabel(dayStr) {
@@ -1953,8 +1994,12 @@ ${d.body}`;
 
     const stopSendBtn = document.getElementById('stop-send-drafts-btn');
     if (stopSendBtn) {
-      stopSendBtn.addEventListener('click', () => {
-        state.stopSendingRequested = true;
+      stopSendBtn.addEventListener('click', async () => {
+        try {
+          const res = await fetch(`${API_BASE_URL}/drafts/stop-job`, { method: 'POST' });
+          const data = await res.json();
+          if (data.success && data.job) applyJobStatusToUI(data.job);
+        } catch {}
       });
     }
 
@@ -1987,6 +2032,7 @@ ${d.body}`;
     if (refreshSentLogBtn) refreshSentLogBtn.addEventListener('click', loadDailySentEmails);
 
     renderSendAccounts();
+    pollBackgroundSendJob();
   }
 
   document.addEventListener('DOMContentLoaded', init);

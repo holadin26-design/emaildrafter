@@ -828,6 +828,46 @@ app.post('/api/drafts/list', async (req, res) => {
   return res.json({ success: true, accounts: results });
 });
 
+// Rewrite Message-ID and Date in RFC 822 headers so Gmail treats the sent message
+// as distinct from the Draft (preventing draft deletion from removing the Sent copy).
+function prepareRawForSend(rawBuffer, userEmail) {
+  const rawStr = Buffer.isBuffer(rawBuffer) ? rawBuffer.toString('utf8') : String(rawBuffer);
+  const sepMatch = rawStr.match(/\r?\n\r?\n/);
+  const sepIdx = sepMatch ? sepMatch.index : -1;
+  const eol = rawStr.includes('\r\n') ? '\r\n' : '\n';
+
+  const headerPart = sepIdx >= 0 ? rawStr.slice(0, sepIdx) : rawStr;
+  const bodyPart = sepIdx >= 0 ? rawStr.slice(sepIdx) : '';
+
+  const domain = (userEmail.split('@')[1] || 'gmail.com').trim();
+  const freshMsgId = `<sent-${Date.now()}-${Math.random().toString(36).slice(2, 10)}@${domain}>`;
+  const freshDate = new Date().toUTCString();
+
+  // Remove existing Message-ID and Date headers (including folded lines)
+  const lines = headerPart.split(/\r?\n/);
+  const filtered = [];
+  let skipFolded = false;
+  for (const line of lines) {
+    if (/^[ \t]/.test(line) && skipFolded) {
+      continue;
+    }
+    skipFolded = false;
+    if (/^(message-id|date):/i.test(line)) {
+      skipFolded = true;
+      continue;
+    }
+    filtered.push(line);
+  }
+
+  filtered.push(`Date: ${freshDate}`);
+  filtered.push(`Message-ID: ${freshMsgId}`);
+
+  return {
+    raw: Buffer.from(filtered.join(eol) + bodyPart, 'utf8'),
+    messageId: freshMsgId
+  };
+}
+
 // Send a single draft by IMAP UID via SMTP, delete from Drafts, and log to sent_emails
 async function sendSingleImapDraft(account, uid, deleteAfterSend = true) {
   const user = (account.user || account.email || '').trim();
@@ -842,7 +882,6 @@ async function sendSingleImapDraft(account, uid, deleteAfterSend = true) {
   const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
   let toAddresses = [];
   let subject = '(No Subject)';
-  let origMessageId = null;
   let rawSource = null;
 
   try {
@@ -858,20 +897,32 @@ async function sendSingleImapDraft(account, uid, deleteAfterSend = true) {
     rawSource = msg.source;
     toAddresses = (msg.envelope?.to || []).map(t => t.address).filter(Boolean);
     subject = msg.envelope?.subject || '(No Subject)';
-    origMessageId = msg.envelope?.messageId || null;
 
     if (toAddresses.length === 0) {
       throw new Error(`Draft "${subject}" has no recipient (To) address.`);
     }
 
-    const transporter = nodemailer.createTransport(resolveSmtpConfig(account));
+    const { raw: preparedRaw, messageId: freshMsgId } = prepareRawForSend(rawSource, user);
+    const smtpConfig = resolveSmtpConfig(account);
+    const transporter = nodemailer.createTransport(smtpConfig);
     const info = await transporter.sendMail({
       envelope: { from: user, to: toAddresses },
-      raw: rawSource
+      raw: preparedRaw
     });
+
+    // Non-Gmail SMTP servers may not auto-save to Sent; append if not Gmail
+    if (!smtpConfig.host.includes('gmail.com')) {
+      try {
+        const sentFolder = await detectSentMailbox(client);
+        await client.append(sentFolder, preparedRaw, ['\\Seen']);
+      } catch (appendErr) {
+        console.warn(`Could not append to Sent folder for ${user}:`, appendErr.message);
+      }
+    }
 
     if (deleteAfterSend) {
       try {
+        await client.mailboxOpen(draftsFolder, { readOnly: false });
         await client.messageDelete(String(uid), { uid: true });
       } catch (delErr) {
         console.warn(`Could not delete draft UID ${uid} after send:`, delErr.message);
@@ -884,7 +935,7 @@ async function sendSingleImapDraft(account, uid, deleteAfterSend = true) {
       accountEmail: user,
       toEmail: toAddresses.join(', '),
       subject,
-      messageId: info.messageId || origMessageId,
+      messageId: info.messageId || freshMsgId,
       sentAt: new Date().toISOString(),
       source: 'draft_send'
     });
@@ -895,6 +946,234 @@ async function sendSingleImapDraft(account, uid, deleteAfterSend = true) {
     throw err;
   }
 }
+
+// ── Background Draft Send Job (continues on VPS even if browser closes) ──
+const draftSendJob = {
+  id: null,
+  status: 'idle', // idle | running | stopping | completed | stopped | error
+  startedAt: null,
+  finishedAt: null,
+  delayMs: 2000,
+  onlyToday: true,
+  deleteAfterSend: true,
+  total: 0,
+  processed: 0,
+  sentCount: 0,
+  failedCount: 0,
+  currentAccount: null,
+  currentTo: null,
+  currentSubject: null,
+  statusText: 'Idle',
+  items: []
+};
+
+function getPublicJobStatus() {
+  return {
+    id: draftSendJob.id,
+    status: draftSendJob.status,
+    startedAt: draftSendJob.startedAt,
+    finishedAt: draftSendJob.finishedAt,
+    delayMs: draftSendJob.delayMs,
+    onlyToday: draftSendJob.onlyToday,
+    deleteAfterSend: draftSendJob.deleteAfterSend,
+    total: draftSendJob.total,
+    processed: draftSendJob.processed,
+    sentCount: draftSendJob.sentCount,
+    failedCount: draftSendJob.failedCount,
+    currentAccount: draftSendJob.currentAccount,
+    currentTo: draftSendJob.currentTo,
+    currentSubject: draftSendJob.currentSubject,
+    statusText: draftSendJob.statusText,
+    items: draftSendJob.items.map(it => ({
+      accountEmail: it.accountEmail,
+      uid: it.uid,
+      to: it.to,
+      subject: it.subject,
+      date: it.date || null,
+      status: it.status,
+      error: it.error || null
+    }))
+  };
+}
+
+function isSameUtcOrLocalDay(isoStr, tzOffsetMinutes = 0) {
+  if (!isoStr) return false;
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return false;
+  const now = new Date();
+  const shiftedD = new Date(d.getTime() - tzOffsetMinutes * 60000);
+  const shiftedNow = new Date(now.getTime() - tzOffsetMinutes * 60000);
+  return shiftedD.toISOString().slice(0, 10) === shiftedNow.toISOString().slice(0, 10);
+}
+
+async function runDraftSendJob(accountMap, delayMs, deleteAfterSend) {
+  try {
+    for (let i = 0; i < draftSendJob.items.length; i++) {
+      if (draftSendJob.status === 'stopping') {
+        draftSendJob.status = 'stopped';
+        draftSendJob.statusText = `Stopped by user (${draftSendJob.sentCount} sent).`;
+        draftSendJob.finishedAt = new Date().toISOString();
+        return;
+      }
+
+      const item = draftSendJob.items[i];
+      const account = accountMap.get((item.accountEmail || '').toLowerCase());
+      item.status = 'sending';
+      draftSendJob.currentAccount = item.accountEmail;
+      draftSendJob.currentTo = item.to;
+      draftSendJob.currentSubject = item.subject;
+      draftSendJob.statusText = `Sending from ${item.accountEmail} → ${item.to}...`;
+
+      try {
+        if (!account) throw new Error(`Credentials missing for ${item.accountEmail}`);
+        await sendSingleImapDraft(account, item.uid, deleteAfterSend);
+        item.status = 'sent';
+        draftSendJob.sentCount++;
+      } catch (err) {
+        item.status = 'failed';
+        item.error = err.message;
+        draftSendJob.failedCount++;
+      }
+
+      draftSendJob.processed++;
+
+      if (i < draftSendJob.items.length - 1 && draftSendJob.status !== 'stopping' && delayMs > 0) {
+        draftSendJob.statusText = `Sent ${draftSendJob.sentCount}/${draftSendJob.total}. Waiting ${(delayMs / 1000).toFixed(1)}s before next send...`;
+        await sleep(delayMs);
+      }
+    }
+
+    draftSendJob.status = draftSendJob.status === 'stopping' ? 'stopped' : 'completed';
+    draftSendJob.finishedAt = new Date().toISOString();
+    draftSendJob.statusText = `Finished: ${draftSendJob.sentCount} sent${draftSendJob.failedCount ? `, ${draftSendJob.failedCount} failed` : ''}.`;
+  } catch (err) {
+    draftSendJob.status = 'error';
+    draftSendJob.finishedAt = new Date().toISOString();
+    draftSendJob.statusText = `Error: ${err.message}`;
+  }
+}
+
+app.get('/api/drafts/job-status', (req, res) => {
+  return res.json({ success: true, job: getPublicJobStatus() });
+});
+
+app.post('/api/drafts/stop-job', (req, res) => {
+  if (draftSendJob.status === 'running') {
+    draftSendJob.status = 'stopping';
+    draftSendJob.statusText = 'Stopping after current email...';
+  }
+  return res.json({ success: true, job: getPublicJobStatus() });
+});
+
+app.post('/api/drafts/start-job', async (req, res) => {
+  if (draftSendJob.status === 'running' || draftSendJob.status === 'stopping') {
+    return res.status(409).json({ success: false, error: 'A background send job is already running.', job: getPublicJobStatus() });
+  }
+
+  const {
+    imapCredentials = [],
+    items = null,
+    delayMs = 2000,
+    onlyToday = true,
+    deleteAfterSend = true,
+    tzOffsetMinutes = 0
+  } = req.body || {};
+
+  const accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
+  if (!accounts || accounts.length === 0) {
+    return res.status(400).json({ success: false, error: 'No sender accounts selected or configured.' });
+  }
+
+  const accountMap = new Map();
+  accounts.forEach(a => {
+    const email = (a.user || a.email || '').trim().toLowerCase();
+    if (email) accountMap.set(email, a);
+  });
+
+  let queueItems = [];
+  if (Array.isArray(items) && items.length > 0) {
+    queueItems = items.map(it => ({
+      accountEmail: (it.accountEmail || it.account?.email || '').trim(),
+      uid: it.uid,
+      to: it.to || '',
+      subject: it.subject || '(No Subject)',
+      date: it.date || null,
+      status: 'queued',
+      error: null
+    }));
+  } else {
+    // Fetch drafts from IMAP for each selected account on the server
+    for (const account of accounts) {
+      const user = (account.user || account.email || '').trim();
+      const pass = account.password || account.appPassword;
+      const host = account.host || 'imap.gmail.com';
+      const port = account.port || 993;
+      if (!user || !pass) continue;
+
+      const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
+      try {
+        await client.connect();
+        const draftsFolder = await detectDraftsMailbox(client);
+        await client.mailboxOpen(draftsFolder, { readOnly: true });
+        const uids = await client.search({ all: true });
+        for (const uid of uids.slice(-50)) {
+          try {
+            const msg = await client.fetchOne(String(uid), { envelope: true, internalDate: true }, { uid: true });
+            if (!msg?.envelope) continue;
+            const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
+            if (toList.length === 0) continue;
+            const draftDate = msg.internalDate
+              ? new Date(msg.internalDate)
+              : (msg.envelope.date ? new Date(msg.envelope.date) : null);
+            const iso = draftDate && !Number.isNaN(draftDate.getTime()) ? draftDate.toISOString() : null;
+            if (onlyToday && !isSameUtcOrLocalDay(iso, tzOffsetMinutes)) continue;
+
+            queueItems.push({
+              accountEmail: user,
+              uid,
+              to: toList.join(', '),
+              subject: msg.envelope.subject || '(No Subject)',
+              date: iso,
+              status: 'queued',
+              error: null
+            });
+          } catch {}
+        }
+        await client.logout();
+      } catch (err) {
+        console.warn(`start-job list error for ${user}:`, err.message);
+      }
+    }
+  }
+
+  if (queueItems.length === 0) {
+    return res.status(400).json({ success: false, error: 'No matching drafts found to send.' });
+  }
+
+  draftSendJob.id = `job_${Date.now()}`;
+  draftSendJob.status = 'running';
+  draftSendJob.startedAt = new Date().toISOString();
+  draftSendJob.finishedAt = null;
+  draftSendJob.delayMs = Math.max(0, Number(delayMs) || 2000);
+  draftSendJob.onlyToday = !!onlyToday;
+  draftSendJob.deleteAfterSend = !!deleteAfterSend;
+  draftSendJob.total = queueItems.length;
+  draftSendJob.processed = 0;
+  draftSendJob.sentCount = 0;
+  draftSendJob.failedCount = 0;
+  draftSendJob.currentAccount = null;
+  draftSendJob.currentTo = null;
+  draftSendJob.currentSubject = null;
+  draftSendJob.statusText = `Starting background send for ${queueItems.length} draft(s)...`;
+  draftSendJob.items = queueItems;
+
+  // Fire-and-forget in Node.js so it keeps running even if browser closes
+  setImmediate(() => {
+    runDraftSendJob(accountMap, draftSendJob.delayMs, draftSendJob.deleteAfterSend);
+  });
+
+  return res.json({ success: true, job: getPublicJobStatus() });
+});
 
 app.post('/api/drafts/send-one', async (req, res) => {
   const { account, uid, deleteAfterSend = true } = req.body || {};
