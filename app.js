@@ -1555,15 +1555,27 @@ ${d.body}`;
     });
   }
 
-  function renderLoadedDrafts() {
+  function renderLoadedDrafts(hasLoadedOnce = false) {
     const container = document.getElementById('loaded-drafts-container');
     const listEl = document.getElementById('loaded-drafts-list');
     const summaryEl = document.getElementById('loaded-drafts-summary');
     if (!container || !listEl || !summaryEl) return;
 
     if (state.loadedDrafts.length === 0) {
-      container.classList.add('hidden');
-      listEl.innerHTML = '';
+      if (!hasLoadedOnce) {
+        container.classList.add('hidden');
+        listEl.innerHTML = '';
+        return;
+      }
+      container.classList.remove('hidden');
+      const onlyTodayEl = document.getElementById('only-today-drafts');
+      const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
+      summaryEl.textContent = onlyToday
+        ? `0 drafts added today (${toDubaiDay(new Date())} Dubai time)`
+        : '0 drafts found in selected accounts';
+      listEl.innerHTML = onlyToday
+        ? '<div class="helper-text" style="padding:10px;">No drafts added today in the selected accounts. Uncheck <strong>"Only send drafts added today"</strong> and click Load Drafts again to see older drafts.</div>'
+        : '<div class="helper-text" style="padding:10px;">No drafts found in the selected accounts\' Drafts folders.</div>';
       return;
     }
 
@@ -1667,7 +1679,7 @@ ${d.body}`;
 
       state.loadedDrafts = loaded;
       applySameDayFilterToDrafts();
-      renderLoadedDrafts();
+      renderLoadedDrafts(true);
 
       if (badge) badge.textContent = `${loaded.length} Drafts Ready`;
       if (errors.length > 0) {

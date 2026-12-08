@@ -775,16 +775,14 @@ app.post('/api/drafts/list', async (req, res) => {
     return res.status(400).json({ error: 'No sender accounts selected or configured.' });
   }
 
-  const results = [];
-  for (const account of accounts) {
+  const results = await Promise.all(accounts.map(async (account) => {
     const user = (account.user || account.email || '').trim();
     const pass = account.password || account.appPassword;
     const host = account.host || 'imap.gmail.com';
     const port = account.port || 993;
 
     if (!user || !pass) {
-      results.push({ email: user || '(unknown)', drafts: [], error: 'Missing email or app password.' });
-      continue;
+      return { email: user || '(unknown)', drafts: [], error: 'Missing email or app password.' };
     }
 
     const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
@@ -822,11 +820,12 @@ app.post('/api/drafts/list', async (req, res) => {
       }
 
       await client.logout();
-      results.push({ email: user, draftsFolder, drafts: drafts.reverse(), error: null });
+      return { email: user, draftsFolder, drafts: drafts.reverse(), error: null };
     } catch (err) {
-      results.push({ email: user, drafts: [], error: err.message });
+      try { await client.logout(); } catch {}
+      return { email: user, drafts: [], error: err.message };
     }
-  }
+  }));
 
   return res.json({ success: true, accounts: results });
 });
