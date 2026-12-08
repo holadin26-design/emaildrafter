@@ -1472,6 +1472,26 @@ ${d.body}`;
   }
 
   // --- SEND DRAFTS (2s DELAY) & DAILY SENT EMAILS ---
+  function isSameLocalDay(isoStr) {
+    if (!isoStr) return false;
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return false;
+    return d.toDateString() === new Date().toDateString();
+  }
+
+  function applySameDayFilterToDrafts() {
+    const onlyTodayEl = document.getElementById('only-today-drafts');
+    const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
+    state.loadedDrafts.forEach(d => {
+      if (d.status === 'sent') return;
+      if (!d.to) {
+        d.checked = false;
+        return;
+      }
+      d.checked = onlyToday ? isSameLocalDay(d.date) : true;
+    });
+  }
+
   function getSendSelectedAccounts() {
     return state.accounts.filter(a => a.sendSelected !== false);
   }
@@ -1547,7 +1567,9 @@ ${d.body}`;
       row.className = 'breakdown-item';
       row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px;';
 
-      let statusBadge = '<span class="status-badge">Queued</span>';
+      let statusBadge = d.isToday
+        ? '<span class="status-badge">Today · Queued</span>'
+        : `<span class="status-badge" style="opacity:0.65;">Older (${d.date ? new Date(d.date).toLocaleDateString() : 'no date'})</span>`;
       if (d.status === 'sending') statusBadge = '<span class="status-badge active">Sending...</span>';
       if (d.status === 'sent') statusBadge = '<span class="status-badge" style="background:rgba(16,185,129,0.18);color:#10b981;">✓ Sent</span>';
       if (d.status === 'failed') statusBadge = `<span class="status-badge" style="background:rgba(239,68,68,0.18);color:#ef4444;" title="${escapeHTML(d.error || '')}">Failed</span>`;
@@ -1612,6 +1634,7 @@ ${d.body}`;
         }
         const accObj = accMap.get((accRes.email || '').toLowerCase()) || selected.find(a => a.email === accRes.email);
         (accRes.drafts || []).forEach(dr => {
+          const isToday = isSameLocalDay(dr.date);
           loaded.push({
             account: accObj,
             accountEmail: accRes.email,
@@ -1619,6 +1642,7 @@ ${d.body}`;
             to: dr.to,
             subject: dr.subject,
             date: dr.date,
+            isToday,
             messageId: dr.messageId,
             checked: Boolean(dr.to),
             status: 'pending',
@@ -1628,6 +1652,7 @@ ${d.body}`;
       });
 
       state.loadedDrafts = loaded;
+      applySameDayFilterToDrafts();
       renderLoadedDrafts();
 
       if (badge) badge.textContent = `${loaded.length} Drafts Ready`;
@@ -1909,6 +1934,14 @@ ${d.body}`;
       sendDeselectAllBtn.addEventListener('click', () => {
         state.accounts.forEach(a => { a.sendSelected = false; });
         saveAccounts();
+      });
+    }
+
+    const onlyTodayEl = document.getElementById('only-today-drafts');
+    if (onlyTodayEl) {
+      onlyTodayEl.addEventListener('change', () => {
+        applySameDayFilterToDrafts();
+        renderLoadedDrafts();
       });
     }
 

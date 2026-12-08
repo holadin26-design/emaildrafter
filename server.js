@@ -799,15 +799,18 @@ app.post('/api/drafts/list', async (req, res) => {
 
       for (const uid of slice) {
         try {
-          const msg = await client.fetchOne(String(uid), { envelope: true }, { uid: true });
+          const msg = await client.fetchOne(String(uid), { envelope: true, internalDate: true }, { uid: true });
           if (!msg || !msg.envelope) continue;
           const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
+          const draftDate = msg.internalDate
+            ? new Date(msg.internalDate)
+            : (msg.envelope.date ? new Date(msg.envelope.date) : null);
           drafts.push({
             uid,
             accountEmail: user,
             to: toList.join(', '),
             subject: msg.envelope.subject || '(No Subject)',
-            date: msg.envelope.date ? new Date(msg.envelope.date).toISOString() : null,
+            date: draftDate && !Number.isNaN(draftDate.getTime()) ? draftDate.toISOString() : null,
             messageId: msg.envelope.messageId || null
           });
         } catch {
