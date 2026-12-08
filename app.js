@@ -11,11 +11,14 @@
 
   // State Management
   const state = {
-    accounts: [], // Array of { id, email, password, host, port }
+    accounts: [], // Array of { id, email, password, host, port, selected, sendSelected }
     csvText: '',
     parsedContacts: [],
     headers: [],
     drafts: [],
+    loadedDrafts: [],
+    isSendingDrafts: false,
+    stopSendingRequested: false,
     activeInput: null,
     activeFilter: 'ALL',
     currentCampaignId: null
@@ -121,7 +124,19 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
     { email: 'garrett.dooutbound@gmail.com', password: 'xttp jxad mxpz yhqo', senderName: 'Garrett Boone' },
     { email: 'Derek.dooutbound@gmail.com', password: 'acxp yfwx ruzu ckxs', senderName: 'Derek Kim' },
     { email: 'Matthew.ridemarketing@gmail.com', password: 'kzdd lehs dcyj vusk', senderName: 'Mathew Baker' },
-    { email: 'brett.ridemarketing@gmail.com', password: 'fwkn iptm nnlj oufl', senderName: 'Brett Harmon' }
+    { email: 'brett.ridemarketing@gmail.com', password: 'fwkn iptm nnlj oufl', senderName: 'Brett Harmon' },
+    { email: 'ryanonlineee@gmail.com', password: 'xdwt bzim lzit abxp', senderName: 'Ryan Online' },
+    { email: 'lucasdigitalee@gmail.com', password: 'cedv snea gvvs vxig', senderName: 'Lucas Digital' },
+    { email: 'zacharyonlinee@gmail.com', password: 'vxdw syci gwoz drho', senderName: 'Zachary Online' },
+    { email: 'jason.onlineeee@gmail.com', password: 'rglc sqob hcrz ppbk', senderName: 'Jason Online' },
+    { email: 'jake.dooutbound@gmail.com', password: 'fihp pibt rkpn qcqe', senderName: 'Jake Outbound' },
+    { email: 'ladinkhann@yahoo.com', password: 'blmvdantuofdrufx', senderName: 'Ladin Khan' },
+    { email: 'bendigitalee@gmail.com', password: 'bbvx nlgm tywu kgnm', senderName: 'Ben Digital' },
+    { email: 'chrisdigitales@gmail.com', password: 'zxop kphs jgvz qdqt', senderName: 'Chris Digital' },
+    { email: 'dylandigitalee@gmail.com', password: 'dorr uxhi pjvr fhat', senderName: 'Dylan Digital' },
+    { email: 'masondigitale@gmail.com', password: 'sqnc mezr wgub xsjr', senderName: 'Mason Digital' },
+    { email: 'logandigitale@gmail.com', password: 'hfwg qcsq xjqf wteq', senderName: 'Logan Digital' },
+    { email: 'ethanonlinee@gmail.com', password: 'rjrq wfhp imcm wmgf', senderName: 'Ethan Online' }
   ];
 
   // Initialize App
@@ -144,7 +159,8 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
         email: acc.trim(),
         password: '',
         host: acc.endsWith('@gmail.com') ? 'imap.gmail.com' : 'imap.mail.yahoo.com',
-        port: 993
+        port: 993,
+        selected: true
       };
     }
     const email = (acc.email || acc.id || '').trim();
@@ -152,8 +168,14 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       email: email,
       password: (acc.password || '').trim(),
       host: acc.host || (email.endsWith('@gmail.com') ? 'imap.gmail.com' : 'imap.mail.yahoo.com'),
-      port: acc.port || 993
+      port: acc.port || 993,
+      selected: acc.selected !== false,
+      sendSelected: acc.sendSelected !== undefined ? acc.sendSelected : (acc.selected !== false)
     };
+  }
+
+  function getSelectedAccounts() {
+    return state.accounts.filter(a => a.selected !== false);
   }
 
   function loadSavedAccounts() {
@@ -205,7 +227,8 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
         email: cleanEmail,
         password: cleanPass,
         host: cleanEmail.toLowerCase().endsWith('@gmail.com') ? 'imap.gmail.com' : 'imap.mail.yahoo.com',
-        port: 993
+        port: 993,
+        selected: true
       });
       showToast(`Added account ${cleanEmail}`, 'success');
     }
@@ -225,9 +248,12 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
 
   function renderAccounts() {
     const countEl = document.getElementById('accounts-count') || DOM.accountsCount;
+    const selectedCountEl = document.getElementById('accounts-selected-count');
     const listEl = document.getElementById('accounts-tags-list') || DOM.accountsTagsList;
 
+    const selectedCount = getSelectedAccounts().length;
     if (countEl) countEl.textContent = state.accounts.length;
+    if (selectedCountEl) selectedCountEl.textContent = selectedCount;
     if (!listEl) return;
 
     listEl.innerHTML = '';
@@ -238,15 +264,30 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
     }
 
     state.accounts.forEach((acc, idx) => {
-      const chip = document.createElement('div');
-      chip.className = 'account-chip';
+      const isSelected = acc.selected !== false;
+      const chip = document.createElement('label');
+      chip.className = `account-chip${isSelected ? '' : ' unselected'}`;
+      chip.title = isSelected ? 'Included in draft creation (click to exclude)' : 'Excluded from draft creation (click to include)';
       chip.innerHTML = `
+        <input type="checkbox" class="account-select-checkbox" ${isSelected ? 'checked' : ''}>
         <span>✉ ${escapeHTML(acc.email)} ${acc.password ? '🔑' : '⚠️ No pass'}</span>
         <button class="remove-account-btn" type="button" title="Remove account">&times;</button>
       `;
-      chip.querySelector('.remove-account-btn').addEventListener('click', () => removeAccount(idx));
+      chip.querySelector('.account-select-checkbox').addEventListener('change', (e) => {
+        state.accounts[idx].selected = e.target.checked;
+        saveAccounts();
+      });
+      chip.querySelector('.remove-account-btn').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        removeAccount(idx);
+      });
       listEl.appendChild(chip);
     });
+
+    if (typeof renderSendAccounts === 'function') {
+      renderSendAccounts();
+    }
   }
 
   // --- CSV PARSER ---
@@ -408,19 +449,70 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
   }
 
   // --- DEDUPLICATION & METRICS ---
+  const EMAIL_REGEX = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
+
+  function extractRowEmails(row) {
+    if (!row || typeof row !== 'object') return [];
+    const primaryKeys = ['email', 'email_address', 'to'];
+    const emailColKeyRegex = /(?:^|_)(?:e?mail\w*|to)(?:_?\d+)?$/i;
+    const ignoreKeyRegex = /^(?:sender|from|assigned_account|account)/i;
+
+    const seen = new Set();
+    const emails = [];
+
+    const addValue = (val) => {
+      if (typeof val !== 'string') return;
+      val.split(/[,;]+/).forEach(part => {
+        const cleaned = part.trim();
+        if (!cleaned) return;
+        if (EMAIL_REGEX.test(cleaned)) {
+          const lower = cleaned.toLowerCase();
+          if (!seen.has(lower)) {
+            seen.add(lower);
+            emails.push(cleaned);
+          }
+        }
+      });
+    };
+
+    primaryKeys.forEach(k => {
+      if (row[k] !== undefined) addValue(String(row[k]));
+    });
+
+    Object.keys(row).forEach(k => {
+      if (ignoreKeyRegex.test(k)) return;
+      if (emailColKeyRegex.test(k) || /email/i.test(k)) {
+        addValue(String(row[k]));
+      }
+    });
+
+    Object.keys(row).forEach(k => {
+      if (ignoreKeyRegex.test(k)) return;
+      const val = row[k];
+      if (typeof val === 'string' && EMAIL_REGEX.test(val.trim())) {
+        addValue(val);
+      }
+    });
+
+    return emails;
+  }
+
   function deduplicateRows(rows) {
     const seen = new Set();
     const unique = [];
     let dupCount = 0;
 
     rows.forEach(row => {
-      const email = (getFieldValue(row, ['email', 'email_address', 'to']) || '').trim().toLowerCase();
-      if (email) {
-        if (seen.has(email)) {
+      const emails = extractRowEmails(row);
+      const emailKey = emails.length > 0
+        ? emails.map(e => e.toLowerCase()).join(',')
+        : (getFieldValue(row, ['email', 'email_address', 'to']) || '').trim().toLowerCase();
+      if (emailKey) {
+        if (seen.has(emailKey)) {
           dupCount++;
           return; // Skip duplicate email
         }
-        seen.add(email);
+        seen.add(emailKey);
       }
       unique.push(row);
     });
@@ -434,11 +526,12 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
     const leadShareEl = document.getElementById('metric-lead-share');
     const duplicatesRemovedEl = document.getElementById('metric-duplicates-removed');
 
-    const accCount = state.accounts.length || 1;
+    const selectedAccounts = getSelectedAccounts();
+    const accCount = selectedAccounts.length || 1;
     const avgShare = uniqueCount > 0 ? (uniqueCount / accCount).toFixed(1) : '0';
 
     if (totalLeadsEl) totalLeadsEl.textContent = uniqueCount;
-    if (totalAccountsEl) totalAccountsEl.textContent = state.accounts.length;
+    if (totalAccountsEl) totalAccountsEl.textContent = selectedAccounts.length;
     if (leadShareEl) leadShareEl.textContent = `${avgShare}/acc`;
     if (duplicatesRemovedEl) duplicatesRemovedEl.textContent = dupCount;
   }
@@ -451,8 +544,9 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       return;
     }
 
-    if (state.accounts.length === 0) {
-      showToast('Please add at least 1 sender account above.', 'info');
+    const selectedAccounts = getSelectedAccounts();
+    if (selectedAccounts.length === 0) {
+      showToast('Please select at least 1 sender account for creating drafts.', 'info');
       return;
     }
 
@@ -466,15 +560,26 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
     const rawSubject = DOM.templateSubject.value;
     const rawBody = DOM.templateBody.value;
 
+    const twoDraftsToggle = document.getElementById('two-drafts-toggle');
+    const twoDraftsPerLead = !!(twoDraftsToggle && twoDraftsToggle.checked);
+    const rawSubject2El = document.getElementById('template-subject-2');
+    const rawBody2El = document.getElementById('template-body-2');
+    const rawSubject2 = rawSubject2El ? rawSubject2El.value : '';
+    const rawBody2 = rawBody2El ? rawBody2El.value : '';
+
     const drafts = [];
 
     uniqueRows.forEach((row, idx) => {
-      const assignedAccObj = state.accounts[idx % state.accounts.length];
+      const accIdx = idx % selectedAccounts.length;
+      const assignedAccObj = selectedAccounts[accIdx];
       const assignedAccount = assignedAccObj.email;
       
       const firstName = getFieldValue(row, ['first_name', 'firstname', 'first', 'name']);
       const companyName = getFieldValue(row, ['company_name', 'company', 'organization', 'org']);
-      const email = getFieldValue(row, ['email', 'email_address', 'to']);
+      const extractedEmails = extractRowEmails(row);
+      const email = extractedEmails.length > 0
+        ? extractedEmails.join(', ')
+        : getFieldValue(row, ['email', 'email_address', 'to']);
       const trigger = getFieldValue(row, ['trigger', 'note', 'custom_note', 'reason']);
 
       const context = {
@@ -496,17 +601,37 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
 
       const filledSubject = fillTemplate(rawSubject, context);
       const filledBody = fillTemplate(rawBody, context);
+      const contactName = firstName ? `${firstName} (${companyName || 'Lead'})` : (companyName || email || `Lead #${idx + 1}`);
 
       drafts.push({
-        id: idx + 1,
-        contactName: firstName ? `${firstName} (${companyName || 'Lead'})` : (companyName || email || `Lead #${idx + 1}`),
+        id: drafts.length + 1,
+        contactName,
         contactEmail: email,
         companyName: companyName,
         subject: filledSubject,
         body: filledBody,
         assignedAccount: assignedAccount,
-        accountIndex: idx % state.accounts.length
+        accountIndex: accIdx,
+        threadLabel: twoDraftsPerLead ? 'Draft 1 · Thread Starter' : ''
       });
+
+      if (twoDraftsPerLead && rawBody2.trim()) {
+        const customSubj2 = rawSubject2 ? fillTemplate(rawSubject2, context).trim() : '';
+        const filledSubject2 = customSubj2 || (filledSubject.toLowerCase().startsWith('re:') ? filledSubject : `Re: ${filledSubject}`);
+        const filledBody2 = fillTemplate(rawBody2, context);
+
+        drafts.push({
+          id: drafts.length + 1,
+          contactName,
+          contactEmail: email,
+          companyName: companyName,
+          subject: filledSubject2,
+          body: filledBody2,
+          assignedAccount: assignedAccount,
+          accountIndex: accIdx,
+          threadLabel: 'Draft 2 · Same Thread'
+        });
+      }
     });
 
     state.drafts = drafts;
@@ -517,7 +642,7 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
     if (duplicateCount > 0) {
       showToast(`Generated ${drafts.length} drafts (${duplicateCount} duplicate email filtered)`, 'success');
     } else {
-      showToast(`Generated ${drafts.length} drafts distributed equally across ${state.accounts.length} accounts!`, 'success');
+      showToast(`Generated ${drafts.length} drafts distributed across ${selectedAccounts.length} selected account(s)!`, 'success');
     }
   }
 
@@ -557,12 +682,26 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       return;
     }
 
-    if (state.accounts.length === 0) {
-      showToast('Please add at least 1 sender account.', 'info');
+    const selectedAccounts = getSelectedAccounts();
+    if (selectedAccounts.length === 0) {
+      showToast('Please select at least 1 sender account for creating drafts.', 'info');
       return;
     }
 
-    showToast('Saving emails to account Drafts folders via IMAP...', 'info');
+    const twoDraftsToggle = document.getElementById('two-drafts-toggle');
+    const twoDraftsPerLead = !!(twoDraftsToggle && twoDraftsToggle.checked);
+    const subj2El = document.getElementById('template-subject-2');
+    const body2El = document.getElementById('template-body-2');
+    const secondTemplate = twoDraftsPerLead
+      ? { subject: subj2El ? subj2El.value : '', body: body2El ? body2El.value : '' }
+      : null;
+
+    if (twoDraftsPerLead && (!secondTemplate.body || !secondTemplate.body.trim())) {
+      showToast('Please enter a body for Draft 2 (or uncheck 2 drafts per lead).', 'info');
+      return;
+    }
+
+    showToast('Saving emails to selected account Drafts folders via IMAP...', 'info');
     DOM.saveImapDraftsBtn.disabled = true;
     DOM.saveImapDraftsBtn.textContent = '⏳ Saving Drafts to IMAP...';
 
@@ -573,7 +712,7 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: `Campaign - ${new Date().toLocaleDateString()}`,
-          accounts: state.accounts,
+          accounts: selectedAccounts,
           leads: rows,
           template: {
             subject: DOM.templateSubject.value,
@@ -591,12 +730,21 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       state.currentCampaignId = createData.campaignId;
 
       // Step 2: Trigger IMAP Draft Appends
+      const trackingToggle = document.getElementById('enable-tracking-toggle');
+      const trackingUrlEl = document.getElementById('tracking-base-url');
+      const enableTracking = !!(trackingToggle && trackingToggle.checked);
+      const trackingBaseUrl = (trackingUrlEl && trackingUrlEl.value.trim()) || window.location.origin;
+
       const saveRes = await fetch(`${API_BASE_URL}/campaigns/${createData.campaignId}/save-drafts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           force: true,
-          imapCredentials: state.accounts
+          imapCredentials: selectedAccounts,
+          twoDraftsPerLead,
+          secondTemplate,
+          enableTracking,
+          trackingBaseUrl
         })
       });
 
@@ -608,6 +756,7 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
 
       // Render Breakdown Widget
       renderImapBreakdown(saveData.summary, rows.length);
+      if (enableTracking) loadTrackingStats();
       showToast(`Drafts created directly in IMAP mailboxes!`, 'success');
 
       if (saveData.warnings && saveData.warnings.length > 0) {
@@ -630,24 +779,198 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
   }
 
   // --- LAUNCH CAMPAIGN ---
-  async function launchCampaign() {
-    if (!state.currentCampaignId) {
-      showToast('Please save drafts to IMAP first.', 'info');
+  async function launchCampaign(explicitCampaignId) {
+    const filterEl = document.getElementById('tracking-campaign-filter');
+    const targetId = (typeof explicitCampaignId === 'string' && explicitCampaignId)
+      ? explicitCampaignId
+      : ((filterEl && filterEl.value) || state.currentCampaignId);
+
+    if (!targetId) {
+      showToast('Please save drafts to IMAP or select a campaign first.', 'info');
       return;
     }
 
     try {
-      const res = await fetch(`${API_BASE_URL}/campaigns/${state.currentCampaignId}/launch-draft`, {
+      const res = await fetch(`${API_BASE_URL}/campaigns/${encodeURIComponent(targetId)}/launch-draft`, {
         method: 'POST'
       });
       const data = await res.json();
       if (data.success) {
-        DOM.campaignStatusBadge.textContent = 'Status: RUNNING';
-        DOM.campaignStatusBadge.className = 'status-badge active';
-        showToast('Campaign launched successfully!', 'success');
+        if (targetId === state.currentCampaignId) {
+          DOM.campaignStatusBadge.textContent = 'Status: RUNNING';
+          DOM.campaignStatusBadge.className = 'status-badge active';
+        }
+        const timerBadge = document.getElementById('tracking-timer-badge');
+        if (timerBadge) {
+          timerBadge.textContent = 'Sent · 10s Timer Active';
+          timerBadge.className = 'status-badge active';
+        }
+        showToast('Campaign marked as Sent! Opens will be counted after 10 seconds.', 'success');
+        loadTrackingStats();
+      } else {
+        showToast(data.error || 'Failed to mark campaign as sent.', 'info');
       }
     } catch (err) {
       showToast(`Failed to launch: ${err.message}`, 'info');
+    }
+  }
+
+  // --- OPEN RATE TRACKING DASHBOARD (REAL OPENS ONLY) ---
+  let lastTrackingRecords = [];
+
+  async function loadTrackingStats() {
+    try {
+      const filterEl = document.getElementById('tracking-campaign-filter');
+      const selectedId = filterEl ? filterEl.value : '';
+      const url = selectedId
+        ? `${API_BASE_URL}/tracking?campaignId=${encodeURIComponent(selectedId)}`
+        : `${API_BASE_URL}/tracking`;
+
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!data.success) return;
+
+      if (filterEl && Array.isArray(data.campaigns)) {
+        const prev = filterEl.value;
+        filterEl.innerHTML = `<option value="">All Campaigns (${data.campaigns.length})</option>`;
+        data.campaigns.forEach(c => {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          const tag = c.sent_at ? 'Sent' : 'Draft';
+          opt.textContent = `${c.title} [${tag}]`;
+          filterEl.appendChild(opt);
+        });
+        if (prev && data.campaigns.some(c => c.id === prev)) {
+          filterEl.value = prev;
+        }
+      }
+
+      const records = data.records || [];
+      lastTrackingRecords = records;
+
+      // Deduplicate by lead (use Draft #1 so unsent Draft #2 never duplicates or inflates opens)
+      const byLead = new Map();
+      records.forEach(r => {
+        const key = `${r.campaign_id}::${(r.lead_email || r.id).toLowerCase()}`;
+        const existing = byLead.get(key);
+        if (!existing || (r.draft_number || 1) === 1) {
+          byLead.set(key, r);
+        }
+      });
+      const leadRecords = Array.from(byLead.values());
+
+      const totalLeads = leadRecords.length;
+      const sentLeads = leadRecords.filter(r => r.actual_sent_at || r.draft_previewed_at || (r.raw_hits || 0) >= 1 || (r.opens || 0) > 0).length;
+      const openedLeads = leadRecords.filter(r => (r.opens || 0) > 0);
+      const totalOpens = openedLeads.reduce((sum, r) => sum + (r.opens || 0), 0);
+      const openRate = sentLeads > 0 ? Number(((openedLeads.length / sentLeads) * 100).toFixed(1)) : 0;
+
+      const timerBadge = document.getElementById('tracking-timer-badge');
+      if (timerBadge) {
+        const anchoredCount = leadRecords.filter(r => r.actual_sent_at).length;
+        timerBadge.textContent = anchoredCount > 0
+          ? `IMAP Synced (${anchoredCount} sent)`
+          : 'Real Opens Only';
+        timerBadge.className = 'status-badge active';
+      }
+
+      const totalEl = document.getElementById('track-total-count');
+      const uniqueEl = document.getElementById('track-unique-opens');
+      const opensEl = document.getElementById('track-total-opens');
+      const rateEl = document.getElementById('track-open-rate');
+      const listEl = document.getElementById('tracking-list');
+
+      if (totalEl) totalEl.textContent = `${sentLeads} / ${totalLeads}`;
+      if (uniqueEl) uniqueEl.textContent = openedLeads.length;
+      if (opensEl) opensEl.textContent = totalOpens;
+      if (rateEl) rateEl.textContent = `${openRate}%`;
+
+      if (!listEl) return;
+
+      if (openedLeads.length === 0) {
+        listEl.innerHTML = `<div class="helper-text">No real opens yet.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = '';
+      openedLeads.slice(0, 100).forEach(rec => {
+        const row = document.createElement('div');
+        row.className = 'breakdown-item';
+
+        const when = rec.last_opened_at ? new Date(rec.last_opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        const countLabel = rec.opens > 1 ? `Opened ${rec.opens}x` : 'Opened';
+        const statusText = when ? `${countLabel} · ${when}` : countLabel;
+        const companyPart = rec.company_name ? ` (${rec.company_name})` : '';
+
+        row.innerHTML = `
+          <div class="breakdown-header">
+            <span class="breakdown-email">${escapeHTML((rec.lead_email || rec.lead_name || 'Lead') + companyPart)}</span>
+            <span class="status-badge active">${escapeHTML(statusText)}</span>
+          </div>
+          <div class="helper-text">${escapeHTML(rec.subject || '')}</div>
+        `;
+        listEl.appendChild(row);
+      });
+    } catch (err) {
+      console.error('Failed to load tracking stats:', err);
+    }
+  }
+
+  async function syncSentFromImap() {
+    const syncBtn = document.getElementById('sync-sent-imap-btn');
+    const filterEl = document.getElementById('tracking-campaign-filter');
+    const selectedId = filterEl ? filterEl.value : '';
+
+    if (!selectedId) {
+      showToast('Select a specific campaign from the dropdown first so only its accounts are synced.', 'error');
+      return;
+    }
+
+    const campaignAccountEmails = new Set(
+      lastTrackingRecords
+        .filter(r => r.campaign_id === selectedId && r.account_email)
+        .map(r => r.account_email.toLowerCase())
+    );
+
+    const imapCredentials = state.accounts
+      .filter(acc => campaignAccountEmails.size === 0 || campaignAccountEmails.has((acc.email || '').toLowerCase()))
+      .map(acc => ({
+        email: acc.email,
+        password: acc.password,
+        host: acc.host || 'imap.gmail.com',
+        port: acc.port || 993
+      }));
+
+    if (syncBtn) {
+      syncBtn.disabled = true;
+      syncBtn.textContent = '🔄 Syncing...';
+    }
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/tracking/sync-sent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          campaignId: selectedId,
+          imapCredentials
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast('IMAP Sent sync failed: ' + (data.error || 'Unknown error'), 'error');
+        return;
+      }
+
+      showToast(`Synced ${data.matchedCount} sent email(s) across ${data.accountsChecked} campaign account(s).`, 'success');
+      await loadTrackingStats();
+    } catch (err) {
+      console.error('IMAP Sent sync failed:', err);
+      showToast('IMAP Sent sync failed: ' + err.message, 'error');
+    } finally {
+      if (syncBtn) {
+        syncBtn.disabled = false;
+        syncBtn.textContent = '🔄 Sync Sent (IMAP)';
+      }
     }
   }
 
@@ -697,7 +1020,8 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
     });
     DOM.accountFilterTabs.appendChild(allTab);
 
-    state.accounts.forEach(acc => {
+    const selectedAccounts = getSelectedAccounts();
+    selectedAccounts.forEach(acc => {
       const email = acc.email;
       const count = state.drafts.filter(d => d.assignedAccount === email).length;
       const tab = document.createElement('button');
@@ -719,8 +1043,9 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       ? state.drafts
       : state.drafts.filter(d => d.assignedAccount === state.activeFilter);
 
+    const selectedCount = getSelectedAccounts().length;
     DOM.draftsCountText.textContent = state.activeFilter === 'ALL'
-      ? `${state.drafts.length} total drafts distributed across ${state.accounts.length} accounts`
+      ? `${state.drafts.length} total drafts distributed across ${selectedCount} selected account(s)`
       : `${visibleDrafts.length} drafts assigned to ${state.activeFilter}`;
 
     if (visibleDrafts.length === 0) {
@@ -737,6 +1062,7 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
         <div class="draft-header">
           <div class="contact-info">
             <span class="contact-name">${escapeHTML(draft.contactName)}</span>
+            ${draft.threadLabel ? `<span class="draft-thread-badge">${escapeHTML(draft.threadLabel)}</span>` : ''}
             ${draft.contactEmail ? `<span class="contact-email">${escapeHTML(draft.contactEmail)}</span>` : ''}
           </div>
           <div class="draft-account-badge" title="Draft assigned to this sender inbox">
@@ -892,6 +1218,75 @@ ${d.body}`;
       saveAccounts();
       showToast(`Loaded ${SAMPLE_ACCOUNTS.length} sender accounts`, 'success');
     });
+
+    const selectAllBtn = document.getElementById('select-all-accounts-btn');
+    if (selectAllBtn) {
+      selectAllBtn.addEventListener('click', () => {
+        state.accounts.forEach(a => { a.selected = true; });
+        saveAccounts();
+        handleCSVUpdate();
+      });
+    }
+
+    const deselectAllBtn = document.getElementById('deselect-all-accounts-btn');
+    if (deselectAllBtn) {
+      deselectAllBtn.addEventListener('click', () => {
+        state.accounts.forEach(a => { a.selected = false; });
+        saveAccounts();
+        handleCSVUpdate();
+      });
+    }
+
+    const twoDraftsToggle = document.getElementById('two-drafts-toggle');
+    const secondDraftSection = document.getElementById('second-draft-section');
+    if (twoDraftsToggle && secondDraftSection) {
+      twoDraftsToggle.addEventListener('change', (e) => {
+        secondDraftSection.classList.toggle('hidden', !e.target.checked);
+      });
+    }
+
+    const trackingToggle = document.getElementById('enable-tracking-toggle');
+    const trackingConfigSection = document.getElementById('tracking-config-section');
+    const trackingBaseUrlInput = document.getElementById('tracking-base-url');
+    if (trackingBaseUrlInput && (!trackingBaseUrlInput.value || /^https?:\/\/\d+\.\d+\.\d+\.\d+/i.test(trackingBaseUrlInput.value))) {
+      trackingBaseUrlInput.value = /^https?:\/\/\d+\.\d+\.\d+\.\d+/i.test(window.location.origin)
+        ? 'https://mail.zyloco.store'
+        : window.location.origin;
+    }
+    if (trackingToggle && trackingConfigSection) {
+      trackingToggle.addEventListener('change', (e) => {
+        trackingConfigSection.classList.toggle('hidden', !e.target.checked);
+      });
+    }
+
+    const markSentBtn = document.getElementById('mark-sent-btn');
+    if (markSentBtn) {
+      markSentBtn.addEventListener('click', () => launchCampaign());
+    }
+
+    const trackingFilter = document.getElementById('tracking-campaign-filter');
+    if (trackingFilter) {
+      trackingFilter.addEventListener('change', loadTrackingStats);
+    }
+
+    const trackingMultiOnly = document.getElementById('tracking-multi-only');
+    if (trackingMultiOnly) {
+      trackingMultiOnly.addEventListener('change', loadTrackingStats);
+    }
+
+    const syncSentBtn = document.getElementById('sync-sent-imap-btn');
+    if (syncSentBtn) {
+      syncSentBtn.addEventListener('click', syncSentFromImap);
+    }
+
+    const refreshTrackingBtn = document.getElementById('refresh-tracking-btn');
+    if (refreshTrackingBtn) {
+      refreshTrackingBtn.addEventListener('click', loadTrackingStats);
+    }
+
+    loadTrackingStats();
+    setupSendDraftsAndDailySentListeners();
+    loadDailySentEmails();
 
     const accountsFileInput = document.getElementById('accounts-csv-file-input');
     if (accountsFileInput) {
@@ -1074,6 +1469,491 @@ ${d.body}`;
       fuScanBtn.disabled = false;
       fuScanBtn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg> Scan Sent Emails & Draft AI Follow-Ups`;
     }
+  }
+
+  // --- SEND DRAFTS (2s DELAY) & DAILY SENT EMAILS ---
+  function getSendSelectedAccounts() {
+    return state.accounts.filter(a => a.sendSelected !== false);
+  }
+
+  function renderSendAccounts() {
+    const listEl = document.getElementById('send-accounts-list');
+    const selectedCountEl = document.getElementById('send-accounts-selected-count');
+    const totalCountEl = document.getElementById('send-accounts-total-count');
+    const accountFilterEl = document.getElementById('sent-account-filter');
+
+    if (totalCountEl) totalCountEl.textContent = state.accounts.length;
+    if (selectedCountEl) selectedCountEl.textContent = getSendSelectedAccounts().length;
+
+    if (accountFilterEl) {
+      const prev = accountFilterEl.value;
+      accountFilterEl.innerHTML = '<option value="">All Accounts</option>';
+      state.accounts.forEach(acc => {
+        const opt = document.createElement('option');
+        opt.value = acc.email;
+        opt.textContent = acc.email;
+        accountFilterEl.appendChild(opt);
+      });
+      if (prev && state.accounts.some(a => a.email === prev)) {
+        accountFilterEl.value = prev;
+      }
+    }
+
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    if (state.accounts.length === 0) {
+      listEl.innerHTML = '<span class="helper-text">No accounts added yet. Add sender accounts in Step 1 above.</span>';
+      return;
+    }
+
+    state.accounts.forEach((acc, idx) => {
+      const isSelected = acc.sendSelected !== false;
+      const chip = document.createElement('label');
+      chip.className = `account-chip${isSelected ? '' : ' unselected'}`;
+      chip.title = isSelected ? 'Will send drafts from this account' : 'Excluded from sending drafts';
+      chip.innerHTML = `
+        <input type="checkbox" class="send-account-checkbox" ${isSelected ? 'checked' : ''}>
+        <span>✉ ${escapeHTML(acc.email)} ${acc.password ? '🔑' : '⚠️ No pass'}</span>
+      `;
+      chip.querySelector('.send-account-checkbox').addEventListener('change', (e) => {
+        state.accounts[idx].sendSelected = e.target.checked;
+        saveAccounts();
+      });
+      listEl.appendChild(chip);
+    });
+  }
+
+  function renderLoadedDrafts() {
+    const container = document.getElementById('loaded-drafts-container');
+    const listEl = document.getElementById('loaded-drafts-list');
+    const summaryEl = document.getElementById('loaded-drafts-summary');
+    if (!container || !listEl || !summaryEl) return;
+
+    if (state.loadedDrafts.length === 0) {
+      container.classList.add('hidden');
+      listEl.innerHTML = '';
+      return;
+    }
+
+    container.classList.remove('hidden');
+    const checkedCount = state.loadedDrafts.filter(d => d.checked && d.status !== 'sent').length;
+    const sentCount = state.loadedDrafts.filter(d => d.status === 'sent').length;
+    summaryEl.textContent = `${state.loadedDrafts.length} drafts loaded (${checkedCount} queued, ${sentCount} sent)`;
+
+    listEl.innerHTML = '';
+    state.loadedDrafts.forEach((d, idx) => {
+      const row = document.createElement('div');
+      row.className = 'breakdown-item';
+      row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px;';
+
+      let statusBadge = '<span class="status-badge">Queued</span>';
+      if (d.status === 'sending') statusBadge = '<span class="status-badge active">Sending...</span>';
+      if (d.status === 'sent') statusBadge = '<span class="status-badge" style="background:rgba(16,185,129,0.18);color:#10b981;">✓ Sent</span>';
+      if (d.status === 'failed') statusBadge = `<span class="status-badge" style="background:rgba(239,68,68,0.18);color:#ef4444;" title="${escapeHTML(d.error || '')}">Failed</span>`;
+
+      row.innerHTML = `
+        <label style="display:flex; align-items:center; gap:8px; flex:1; min-width:0; cursor:pointer;">
+          <input type="checkbox" class="draft-queue-checkbox" ${d.checked ? 'checked' : ''} ${d.status === 'sent' || state.isSendingDrafts ? 'disabled' : ''}>
+          <div style="min-width:0; flex:1;">
+            <div style="font-size:0.85rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+              ${escapeHTML(d.subject || '(No Subject)')}
+            </div>
+            <div style="font-size:0.76rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+              From: ${escapeHTML(d.accountEmail)} → To: ${escapeHTML(d.to || '(no recipient)')}
+            </div>
+          </div>
+        </label>
+        ${statusBadge}
+      `;
+
+      row.querySelector('.draft-queue-checkbox').addEventListener('change', (e) => {
+        state.loadedDrafts[idx].checked = e.target.checked;
+        renderLoadedDrafts();
+      });
+
+      listEl.appendChild(row);
+    });
+  }
+
+  async function loadImapDrafts() {
+    const selected = getSendSelectedAccounts();
+    if (selected.length === 0) {
+      showToast('Please select at least 1 account to load drafts from.', 'info');
+      return [];
+    }
+
+    const loadBtn = document.getElementById('load-imap-drafts-btn');
+    const badge = document.getElementById('send-drafts-status-badge');
+    if (loadBtn) {
+      loadBtn.disabled = true;
+      loadBtn.textContent = '⏳ Loading Drafts...';
+    }
+    if (badge) badge.textContent = 'Loading...';
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/drafts/list`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 50 })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to load drafts');
+      }
+
+      const accMap = new Map(selected.map(a => [a.email.toLowerCase(), a]));
+      const loaded = [];
+      const errors = [];
+
+      (data.accounts || []).forEach(accRes => {
+        if (accRes.error) {
+          errors.push(`${accRes.email}: ${accRes.error}`);
+        }
+        const accObj = accMap.get((accRes.email || '').toLowerCase()) || selected.find(a => a.email === accRes.email);
+        (accRes.drafts || []).forEach(dr => {
+          loaded.push({
+            account: accObj,
+            accountEmail: accRes.email,
+            uid: dr.uid,
+            to: dr.to,
+            subject: dr.subject,
+            date: dr.date,
+            messageId: dr.messageId,
+            checked: Boolean(dr.to),
+            status: 'pending',
+            error: null
+          });
+        });
+      });
+
+      state.loadedDrafts = loaded;
+      renderLoadedDrafts();
+
+      if (badge) badge.textContent = `${loaded.length} Drafts Ready`;
+      if (errors.length > 0) {
+        showToast(errors[0], 'info');
+      } else if (loaded.length === 0) {
+        showToast('No drafts found in the selected accounts\' Drafts folders.', 'info');
+      } else {
+        showToast(`Loaded ${loaded.length} draft(s) from ${selected.length} account(s).`, 'success');
+      }
+      return loaded;
+    } catch (err) {
+      if (badge) badge.textContent = 'Error';
+      showToast(`Load Drafts Error: ${err.message}`, 'info');
+      return [];
+    } finally {
+      if (loadBtn) {
+        loadBtn.disabled = false;
+        loadBtn.textContent = '📥 Load Drafts from Selected Accounts';
+      }
+    }
+  }
+
+  async function sendImapDrafts() {
+    if (state.isSendingDrafts) return;
+
+    const selected = getSendSelectedAccounts();
+    if (selected.length === 0) {
+      showToast('Please select at least 1 account to send drafts from.', 'info');
+      return;
+    }
+
+    if (state.loadedDrafts.length === 0) {
+      await loadImapDrafts();
+    }
+
+    const queue = state.loadedDrafts.filter(d => d.checked && d.status !== 'sent');
+    if (queue.length === 0) {
+      showToast('No queued drafts to send. Load drafts or check at least 1 draft.', 'info');
+      return;
+    }
+
+    const delayInput = document.getElementById('send-delay-seconds');
+    const deleteCheckbox = document.getElementById('delete-draft-after-send');
+    const delaySec = Math.max(0, Number(delayInput ? delayInput.value : 2) || 2);
+    const delayMs = Math.round(delaySec * 1000);
+    const deleteAfterSend = deleteCheckbox ? deleteCheckbox.checked : true;
+
+    const sendBtn = document.getElementById('send-imap-drafts-btn');
+    const stopBtn = document.getElementById('stop-send-drafts-btn');
+    const loadBtn = document.getElementById('load-imap-drafts-btn');
+    const badge = document.getElementById('send-drafts-status-badge');
+    const progressBox = document.getElementById('send-progress-box');
+    const progressText = document.getElementById('send-progress-text');
+    const progressCount = document.getElementById('send-progress-count');
+    const progressBar = document.getElementById('send-progress-bar');
+
+    state.isSendingDrafts = true;
+    state.stopSendingRequested = false;
+    if (sendBtn) sendBtn.disabled = true;
+    if (loadBtn) loadBtn.disabled = true;
+    if (stopBtn) stopBtn.classList.remove('hidden');
+    if (progressBox) progressBox.classList.remove('hidden');
+    if (badge) badge.textContent = 'Sending...';
+
+    let sentOk = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < queue.length; i++) {
+      if (state.stopSendingRequested) {
+        if (progressText) progressText.textContent = `Stopped by user (${sentOk} sent).`;
+        break;
+      }
+
+      const item = queue[i];
+      item.status = 'sending';
+      renderLoadedDrafts();
+
+      if (progressText) {
+        progressText.textContent = `Sending from ${item.accountEmail} → ${item.to}...`;
+      }
+      if (progressCount) {
+        progressCount.textContent = `${i + 1} / ${queue.length}`;
+      }
+      if (progressBar) {
+        progressBar.style.width = `${Math.round(((i) / queue.length) * 100)}%`;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/drafts/send-one`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            account: item.account,
+            uid: item.uid,
+            deleteAfterSend
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Send failed');
+        }
+        item.status = 'sent';
+        item.checked = false;
+        sentOk++;
+        loadDailySentEmails();
+      } catch (err) {
+        item.status = 'failed';
+        item.error = err.message;
+        failedCount++;
+      }
+
+      renderLoadedDrafts();
+      if (progressBar) {
+        progressBar.style.width = `${Math.round(((i + 1) / queue.length) * 100)}%`;
+      }
+
+      if (i < queue.length - 1 && !state.stopSendingRequested && delayMs > 0) {
+        if (progressText) {
+          progressText.textContent = `Sent ${sentOk}/${queue.length}. Waiting ${delaySec}s before next send...`;
+        }
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+      }
+    }
+
+    state.isSendingDrafts = false;
+    if (sendBtn) sendBtn.disabled = false;
+    if (loadBtn) loadBtn.disabled = false;
+    if (stopBtn) stopBtn.classList.add('hidden');
+    if (badge) badge.textContent = state.stopSendingRequested ? 'Stopped' : 'Done';
+    if (progressText && !state.stopSendingRequested) {
+      progressText.textContent = `Finished: ${sentOk} sent${failedCount ? `, ${failedCount} failed` : ''}.`;
+    }
+
+    showToast(`Sent ${sentOk} draft(s)${failedCount ? `, ${failedCount} failed` : ''}.`, sentOk > 0 ? 'success' : 'info');
+  }
+
+  function formatDayLabel(dayStr) {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const yestStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    if (dayStr === todayStr) return `Today (${dayStr})`;
+    if (dayStr === yestStr) return `Yesterday (${dayStr})`;
+    return dayStr;
+  }
+
+  async function loadDailySentEmails() {
+    const dayFilter = document.getElementById('sent-day-filter');
+    const accFilter = document.getElementById('sent-account-filter');
+    const listEl = document.getElementById('sent-daily-list');
+    const totalEl = document.getElementById('sent-total-count');
+    const todayEl = document.getElementById('sent-today-count');
+    const daysCountEl = document.getElementById('sent-days-count');
+    const todayBadgeEl = document.getElementById('sent-today-badge');
+
+    const selectedDay = dayFilter ? dayFilter.value : '';
+    const selectedAcc = accFilter ? accFilter.value : '';
+
+    try {
+      const params = new URLSearchParams();
+      if (selectedDay) params.set('day', selectedDay);
+      if (selectedAcc) params.set('accountEmail', selectedAcc);
+
+      const res = await fetch(`${API_BASE_URL}/sent-emails?${params.toString()}`);
+      const data = await res.json();
+      if (!data.success) return;
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const days = data.days || [];
+      const todayBucket = days.find(d => d.day === todayStr);
+      const todayCount = todayBucket ? todayBucket.count : 0;
+
+      if (totalEl) totalEl.textContent = data.total || 0;
+      if (todayEl) todayEl.textContent = todayCount;
+      if (daysCountEl) daysCountEl.textContent = days.length;
+      if (todayBadgeEl) todayBadgeEl.textContent = `Today: ${todayCount}`;
+
+      // Populate day dropdown only when viewing All Days so options don't disappear
+      if (dayFilter && !selectedDay) {
+        dayFilter.innerHTML = '<option value="">All Days</option>';
+        days.forEach(d => {
+          const opt = document.createElement('option');
+          opt.value = d.day;
+          opt.textContent = `${formatDayLabel(d.day)} (${d.count})`;
+          dayFilter.appendChild(opt);
+        });
+      }
+
+      if (!listEl) return;
+      if (days.length === 0) {
+        listEl.innerHTML = '<div class="helper-text">No sent emails logged yet. Send drafts above or click "Sync Sent" to load from IMAP.</div>';
+        return;
+      }
+
+      listEl.innerHTML = '';
+      days.forEach(dayGroup => {
+        const accPills = Object.entries(dayGroup.accounts || {})
+          .map(([acc, cnt]) => `<span class="status-badge" style="font-size:0.72rem; padding:2px 8px;">${escapeHTML(acc)}: ${cnt}</span>`)
+          .join(' ');
+
+        const rowsHtml = (dayGroup.emails || []).map(em => {
+          const timeStr = em.sent_at ? new Date(em.sent_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+          return `
+            <div style="display:grid; grid-template-columns: 78px 1fr 1fr 1.2fr; gap:8px; padding:7px 10px; border-top:1px solid var(--border-color); font-size:0.8rem; align-items:center;">
+              <span style="color:var(--text-dim); font-family:var(--font-mono); font-size:0.74rem;">${escapeHTML(timeStr)}</span>
+              <span style="color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(em.account_email)}">${escapeHTML(em.account_email)}</span>
+              <span style="color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(em.to_email)}">→ ${escapeHTML(em.to_email)}</span>
+              <span style="color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(em.subject)}">${escapeHTML(em.subject)}</span>
+            </div>
+          `;
+        }).join('');
+
+        const card = document.createElement('div');
+        card.style.cssText = 'border:1px solid var(--border-color); border-radius:10px; background:var(--bg-input); margin-bottom:10px; overflow:hidden;';
+        card.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 12px; background:rgba(255,255,255,0.02);">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <strong>📅 ${escapeHTML(formatDayLabel(dayGroup.day))}</strong>
+              <span class="status-badge active">${dayGroup.count} sent</span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">${accPills}</div>
+          </div>
+          <div>${rowsHtml}</div>
+        `;
+        listEl.appendChild(card);
+      });
+    } catch (err) {
+      console.error('Failed to load daily sent emails:', err);
+    }
+  }
+
+  async function syncSentLogFromImap() {
+    const selected = getSendSelectedAccounts();
+    if (selected.length === 0) {
+      showToast('Please select at least 1 account to sync Sent folder.', 'info');
+      return;
+    }
+
+    const syncBtn = document.getElementById('sync-sent-log-btn');
+    if (syncBtn) {
+      syncBtn.disabled = true;
+      syncBtn.textContent = '⏳ Syncing...';
+    }
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/sent-emails/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imapCredentials: selected, maxEmailsPerAccount: 50 })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Sync failed');
+
+      await loadDailySentEmails();
+      showToast(`Synced Sent folders (${data.addedCount || 0} new email(s) logged).`, 'success');
+      if (data.warnings && data.warnings.length > 0) {
+        showToast(data.warnings[0], 'info');
+      }
+    } catch (err) {
+      showToast(`Sync Sent Error: ${err.message}`, 'info');
+    } finally {
+      if (syncBtn) {
+        syncBtn.disabled = false;
+        syncBtn.textContent = '🔄 Sync Sent';
+      }
+    }
+  }
+
+  function setupSendDraftsAndDailySentListeners() {
+    const sendSelectAllBtn = document.getElementById('send-select-all-btn');
+    if (sendSelectAllBtn) {
+      sendSelectAllBtn.addEventListener('click', () => {
+        state.accounts.forEach(a => { a.sendSelected = true; });
+        saveAccounts();
+      });
+    }
+
+    const sendDeselectAllBtn = document.getElementById('send-deselect-all-btn');
+    if (sendDeselectAllBtn) {
+      sendDeselectAllBtn.addEventListener('click', () => {
+        state.accounts.forEach(a => { a.sendSelected = false; });
+        saveAccounts();
+      });
+    }
+
+    const loadDraftsBtn = document.getElementById('load-imap-drafts-btn');
+    if (loadDraftsBtn) loadDraftsBtn.addEventListener('click', loadImapDrafts);
+
+    const sendDraftsBtn = document.getElementById('send-imap-drafts-btn');
+    if (sendDraftsBtn) sendDraftsBtn.addEventListener('click', sendImapDrafts);
+
+    const stopSendBtn = document.getElementById('stop-send-drafts-btn');
+    if (stopSendBtn) {
+      stopSendBtn.addEventListener('click', () => {
+        state.stopSendingRequested = true;
+      });
+    }
+
+    const checkAllBtn = document.getElementById('check-all-drafts-btn');
+    if (checkAllBtn) {
+      checkAllBtn.addEventListener('click', () => {
+        state.loadedDrafts.forEach(d => { if (d.status !== 'sent') d.checked = true; });
+        renderLoadedDrafts();
+      });
+    }
+
+    const uncheckAllBtn = document.getElementById('uncheck-all-drafts-btn');
+    if (uncheckAllBtn) {
+      uncheckAllBtn.addEventListener('click', () => {
+        state.loadedDrafts.forEach(d => { if (d.status !== 'sent') d.checked = false; });
+        renderLoadedDrafts();
+      });
+    }
+
+    const dayFilter = document.getElementById('sent-day-filter');
+    if (dayFilter) dayFilter.addEventListener('change', loadDailySentEmails);
+
+    const accFilter = document.getElementById('sent-account-filter');
+    if (accFilter) accFilter.addEventListener('change', loadDailySentEmails);
+
+    const syncSentLogBtn = document.getElementById('sync-sent-log-btn');
+    if (syncSentLogBtn) syncSentLogBtn.addEventListener('click', syncSentLogFromImap);
+
+    const refreshSentLogBtn = document.getElementById('refresh-sent-log-btn');
+    if (refreshSentLogBtn) refreshSentLogBtn.addEventListener('click', loadDailySentEmails);
+
+    renderSendAccounts();
   }
 
   document.addEventListener('DOMContentLoaded', init);

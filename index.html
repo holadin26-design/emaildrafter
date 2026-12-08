@@ -248,7 +248,77 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  cursor: pointer;
+  user-select: none;
   animation: fadeIn 0.2s ease-out;
+  transition: var(--transition);
+}
+
+.account-chip.unselected {
+  background: rgba(148, 163, 184, 0.06);
+  color: var(--text-muted);
+  border-color: rgba(148, 163, 184, 0.2);
+  opacity: 0.65;
+}
+
+.account-chip .account-select-checkbox {
+  accent-color: #6366f1;
+  cursor: pointer;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+.accounts-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.accounts-header-row .accounts-label {
+  margin-bottom: 0;
+}
+
+.two-drafts-toggle-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  cursor: pointer;
+  user-select: none;
+}
+
+.two-drafts-toggle-box input[type="checkbox"] {
+  accent-color: #6366f1;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.second-draft-section {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px dashed rgba(99, 102, 241, 0.4);
+}
+
+.draft-thread-badge {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  margin-left: 8px;
 }
 
 .account-chip .remove-account-btn {
@@ -1100,7 +1170,13 @@ body {
         </div>
 
         <div class="accounts-list-wrapper margin-top-md">
-          <div class="accounts-label">Active Sender Accounts (<span id="accounts-count">0</span>):</div>
+          <div class="accounts-header-row">
+            <div class="accounts-label">Sender Accounts (<span id="accounts-selected-count">0</span> / <span id="accounts-count">0</span> selected for drafts):</div>
+            <div class="actions-row">
+              <button id="select-all-accounts-btn" class="btn btn-ghost btn-sm" type="button">Select All</button>
+              <button id="deselect-all-accounts-btn" class="btn btn-ghost btn-sm" type="button">Deselect All</button>
+            </div>
+          </div>
           <div id="accounts-tags-list" class="accounts-tags-list">
             <!-- Account pills rendered via JS -->
           </div>
@@ -1203,7 +1279,7 @@ body {
         </div>
 
         <div class="form-group margin-top-md">
-          <label for="template-body">Email Body Template</label>
+          <label for="template-body">Email Body Template (Draft 1)</label>
           <textarea id="template-body" class="form-textarea monospace" rows="9" spellcheck="false">Hi {{first_name}},
 
 Noticed {{company_name}} has been {{trigger}}.
@@ -1214,6 +1290,53 @@ Worth a quick 15-min call to see if it's a fit?
 
 Best,
 {{sender_name}}</textarea>
+        </div>
+
+        <div class="margin-top-md">
+          <label class="two-drafts-toggle-box" for="two-drafts-toggle">
+            <input type="checkbox" id="two-drafts-toggle">
+            <div>
+              <strong>Create 2 drafts per lead in the same thread at once</strong>
+              <div class="helper-text" style="margin-top: 2px;">Appends Draft 1 + Draft 2 (with <code>Re:</code> subject and <code>In-Reply-To</code> / <code>References</code> headers) into the same IMAP thread.</div>
+            </div>
+          </label>
+        </div>
+
+        <div id="second-draft-section" class="second-draft-section hidden">
+          <div class="form-group">
+            <label for="template-subject-2">Draft 2 Subject Line (Optional — leave blank to use <code>Re: &lt;Draft 1 Subject&gt;</code>)</label>
+            <input type="text" id="template-subject-2" class="form-input monospace"
+              placeholder="Leave blank for Re: {{company_name}}...">
+          </div>
+          <div class="form-group margin-top-md">
+            <label for="template-body-2">Email Body Template (Draft 2 — Same Thread Follow-Up)</label>
+            <textarea id="template-body-2" class="form-textarea monospace" rows="6" spellcheck="false">Hi {{first_name}},
+
+Just floating this back to the top of your inbox in case it got buried.
+
+Best,
+{{sender_name}}</textarea>
+          </div>
+        </div>
+
+        <div class="margin-top-md">
+          <label class="two-drafts-toggle-box" for="enable-tracking-toggle">
+            <input type="checkbox" id="enable-tracking-toggle">
+            <div>
+              <strong>Enable Open Rate Tracking (Counts after 90s draft cooldown)</strong>
+              <div class="helper-text" style="margin-top: 2px;">Embeds a 1×1 tracking pixel (HTML), skips the 1st trigger + any Gmail proxy burst for <strong>90 seconds</strong>, and counts real opens afterward. Leave unchecked for pure plain-text drafts.</div>
+            </div>
+          </label>
+        </div>
+
+        <div id="tracking-config-section" class="second-draft-section hidden">
+          <div class="form-group">
+            <label for="tracking-base-url">Tracking Domain / Base URL (HTTPS recommended for deliverability)</label>
+            <input type="url" id="tracking-base-url" class="form-input monospace"
+              value="https://mail.zyloco.store"
+              placeholder="https://mail.zyloco.store"
+              autocomplete="off">
+          </div>
         </div>
       </section>
 
@@ -1254,6 +1377,164 @@ Best,
 
         <div id="breakdown-list" class="breakdown-list">
           <!-- Breakdown progress bars rendered by JS -->
+        </div>
+      </section>
+
+      <!-- Section 6a: Send Drafts with 2s Delay -->
+      <section id="send-drafts-card" class="card breakdown-card">
+        <div class="card-header">
+          <div class="title-with-badge">
+            <h2><span class="step-num">🚀</span> Send Drafts (2s Delay)</h2>
+            <span id="send-drafts-status-badge" class="status-badge">Ready</span>
+          </div>
+          <div class="actions-row">
+            <button id="send-select-all-btn" class="btn btn-ghost btn-sm" type="button">Select All</button>
+            <button id="send-deselect-all-btn" class="btn btn-ghost btn-sm" type="button">Deselect All</button>
+          </div>
+        </div>
+
+        <p class="card-desc margin-bottom-md">
+          Select the accounts you want to send drafts from. Each draft is sent via SMTP with a <strong>2-second delay</strong> after each send.
+        </p>
+
+        <div class="accounts-label" style="margin-bottom:8px;">
+          Accounts to Send From (<span id="send-accounts-selected-count">0</span> / <span id="send-accounts-total-count">0</span> selected):
+        </div>
+        <div id="send-accounts-list" class="accounts-tags-list margin-bottom-md"></div>
+
+        <div class="grid-2 margin-bottom-md" style="align-items:end;">
+          <div class="form-group">
+            <label for="send-delay-seconds">Delay After Each Send (seconds)</label>
+            <input type="number" id="send-delay-seconds" class="form-input" value="2" min="0" max="60" step="0.5">
+          </div>
+          <div class="form-group">
+            <label class="two-drafts-toggle-box" for="delete-draft-after-send" style="margin:0; padding:10px 12px;">
+              <input type="checkbox" id="delete-draft-after-send" checked>
+              <span>Remove draft from IMAP Drafts after sending</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="action-bar grid-2 margin-bottom-md">
+          <button id="load-imap-drafts-btn" class="btn btn-secondary" type="button">
+            📥 Load Drafts from Selected Accounts
+          </button>
+          <div style="display:flex; gap:8px;">
+            <button id="send-imap-drafts-btn" class="btn btn-imap" style="flex:1;" type="button">
+              📤 Send Drafts (2s Delay)
+            </button>
+            <button id="stop-send-drafts-btn" class="btn btn-secondary hidden" type="button">
+              ⏹ Stop
+            </button>
+          </div>
+        </div>
+
+        <div id="send-progress-box" class="hidden" style="margin-bottom:14px; padding:12px; border-radius:10px; background:var(--bg-input); border:1px solid var(--border-color);">
+          <div style="display:flex; justify-content:space-between; font-size:0.85rem; margin-bottom:6px;">
+            <span id="send-progress-text">Preparing...</span>
+            <span id="send-progress-count">0 / 0</span>
+          </div>
+          <div style="height:8px; background:#1e293b; border-radius:999px; overflow:hidden;">
+            <div id="send-progress-bar" style="height:100%; width:0%; background:var(--imap-green); transition:width 0.25s ease;"></div>
+          </div>
+        </div>
+
+        <div id="loaded-drafts-container" class="hidden">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <strong id="loaded-drafts-summary" style="font-size:0.9rem;">0 drafts loaded</strong>
+            <div class="actions-row">
+              <button id="check-all-drafts-btn" class="btn btn-ghost btn-sm" type="button">Check All</button>
+              <button id="uncheck-all-drafts-btn" class="btn btn-ghost btn-sm" type="button">Uncheck All</button>
+            </div>
+          </div>
+          <div id="loaded-drafts-list" class="breakdown-list" style="max-height:260px; overflow-y:auto;"></div>
+        </div>
+      </section>
+
+      <!-- Section 6b: Daily Sent Emails Log -->
+      <section id="daily-sent-card" class="card breakdown-card">
+        <div class="card-header">
+          <div class="title-with-badge">
+            <h2><span class="step-num">📅</span> Sent Emails by Day</h2>
+            <span id="sent-today-badge" class="status-badge active">Today: 0</span>
+          </div>
+          <div class="actions-row">
+            <select id="sent-day-filter" class="form-input" style="width:auto; min-width:140px; padding:6px 10px; font-size:0.85rem;">
+              <option value="">All Days</option>
+            </select>
+            <select id="sent-account-filter" class="form-input" style="width:auto; min-width:170px; padding:6px 10px; font-size:0.85rem;">
+              <option value="">All Accounts</option>
+            </select>
+            <button id="sync-sent-log-btn" class="btn btn-secondary btn-sm" type="button" title="Pull recent Sent folder emails from selected IMAP accounts">
+              🔄 Sync Sent
+            </button>
+            <button id="refresh-sent-log-btn" class="btn btn-secondary btn-sm" type="button">
+              ↻ Refresh
+            </button>
+          </div>
+        </div>
+
+        <div class="grid-4 margin-bottom-md" style="grid-template-columns: repeat(3, 1fr);">
+          <div class="metric-box">
+            <div class="metric-label">Total Sent Logged</div>
+            <div id="sent-total-count" class="metric-val">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Sent Today</div>
+            <div id="sent-today-count" class="metric-val">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Active Days</div>
+            <div id="sent-days-count" class="metric-val">0</div>
+          </div>
+        </div>
+
+        <div id="sent-daily-list" class="breakdown-list">
+          <div class="helper-text">No sent emails logged yet. Send drafts above or click "Sync Sent" to load from IMAP.</div>
+        </div>
+      </section>
+
+      <!-- Section 6c: Open Rates & Tracking Dashboard -->
+      <section id="tracking-card" class="card breakdown-card">
+        <div class="card-header">
+          <div class="title-with-badge">
+            <h2><span class="step-num">📊</span> Real Opens</h2>
+            <span id="tracking-timer-badge" class="status-badge active">Real Opens Only</span>
+          </div>
+          <div class="actions-row">
+            <select id="tracking-campaign-filter" class="form-input" style="width:auto; min-width:200px; padding:6px 10px; font-size:0.85rem;">
+              <option value="">Select Campaign...</option>
+            </select>
+            <button id="sync-sent-imap-btn" class="btn btn-secondary btn-sm" type="button" title="Sync actual Sent timestamps from IMAP for the selected campaign">
+              🔄 Sync Sent (IMAP)
+            </button>
+            <button id="refresh-tracking-btn" class="btn btn-secondary btn-sm" type="button">
+              ↻ Refresh
+            </button>
+          </div>
+        </div>
+
+        <div class="grid-4 margin-bottom-md">
+          <div class="metric-box">
+            <div class="metric-label">Sent Leads</div>
+            <div id="track-total-count" class="metric-val">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Real Opens</div>
+            <div id="track-unique-opens" class="metric-val">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Total Opens</div>
+            <div id="track-total-opens" class="metric-val">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Open Rate</div>
+            <div id="track-open-rate" class="metric-val">0%</div>
+          </div>
+        </div>
+
+        <div id="tracking-list" class="breakdown-list">
+          <div class="helper-text">No real opens yet.</div>
         </div>
       </section>
 

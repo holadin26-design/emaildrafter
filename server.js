@@ -12,6 +12,7 @@
 const express = require('express');
 const cors = require('cors');
 const { ImapFlow } = require('imapflow');
+const nodemailer = require('nodemailer');
 const MailComposer = require('nodemailer/lib/mail-composer');
 const DB = require('./db');
 const https = require('https');
@@ -20,6 +21,7 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 3005;
 
+app.set('trust proxy', 1);
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname)));
@@ -60,18 +62,42 @@ async function detectSentMailbox(client) {
   }
 }
 
-async function buildRfc822Message({ fromName, fromEmail, toEmail, subject, bodyText, bodyHtml, inReplyTo, references }) {
+async function buildRfc822Message({ fromName, fromEmail, toEmail, subject, bodyText, bodyHtml, messageId, inReplyTo, references }) {
   const opts = {
     from: fromName ? `"${fromName}" <${fromEmail}>` : fromEmail,
     to: toEmail,
     subject,
-    text: bodyText || (bodyHtml || '').replace(/<[^>]+>/g, ''),
-    html: bodyHtml || (bodyText || '').replace(/\n/g, '<br>')
+    text: bodyText || (bodyHtml || '').replace(/<[^>]+>/g, '')
   };
+  if (bodyHtml) opts.html = bodyHtml;
+  if (messageId) opts.messageId = messageId;
   if (inReplyTo) opts.inReplyTo = inReplyTo;
   if (references) opts.references = references;
   const mail = new MailComposer(opts);
   return await mail.compile().build();
+}
+
+function fillTemplateVars(str, ctx) {
+  let out = str || '';
+  Object.keys(ctx).forEach(k => {
+    const rx = new RegExp(`{{\\s*${k}\\s*}}`, 'gi');
+    out = out.replace(rx, ctx[k] ?? '');
+  });
+  return out;
+}
+
+const TRANSPARENT_PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64'
+);
+
+function buildTrackedHtml(plainText, pixelUrl) {
+  const escaped = (plainText || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r?\n/g, '<br>');
+  return `<div>${escaped}</div><img src="${pixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;" />`;
 }
 
 function callOpenRouter(apiKey, messages, model = 'openai/gpt-4o-mini') {
@@ -153,7 +179,15 @@ app.post('/api/campaigns', (req, res) => {
 // ─────────────────────────────────────────
 app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
   const { id } = req.params;
-  const { force = false, imapCredentials = [] } = req.body;
+  const {
+    force = false,
+    imapCredentials = [],
+    twoDraftsPerLead = false,
+    secondTemplate = null,
+    enableTracking = false,
+    trackingBaseUrl = ''
+  } = req.body;
+  const resolvedBaseUrl = (trackingBaseUrl || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
 
   const campaign = DB.getCampaign(id);
   if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
@@ -202,32 +236,94 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
       const draftsFolder = await detectDraftsMailbox(client);
 
       for (const lead of leads) {
+        const toEmail = Array.isArray(lead.emails) && lead.emails.length > 0
+          ? lead.emails.join(', ')
+          : (lead.email || '');
+
         const ctx = {
           first_name: lead.first_name || lead.firstName || 'there',
           company_name: lead.company_name || lead.company || 'your team',
-          email: lead.email || '',
+          email: toEmail,
           trigger: lead.trigger_note || lead.trigger || 'doing great work',
           value_prop: campaign.value_prop || '',
           sender_name: campaign.sender_name || account.senderName || user
         };
 
-        let subject = campaign.template?.subject || 'Quick idea for {{company_name}}';
-        let body = campaign.template?.body || 'Hi {{first_name}},\n\nNoticed {{company_name}} has been {{trigger}}.\n\n{{value_prop}}\n\nBest,\n{{sender_name}}';
+        const rawSubject = campaign.template?.subject || 'Quick idea for {{company_name}}';
+        const rawBody = campaign.template?.body || 'Hi {{first_name}},\n\nNoticed {{company_name}} has been {{trigger}}.\n\n{{value_prop}}\n\nBest,\n{{sender_name}}';
 
-        Object.keys(ctx).forEach(k => {
-          const rx = new RegExp(`{{\\s*${k}\\s*}}`, 'gi');
-          subject = subject.replace(rx, ctx[k] ?? '');
-          body = body.replace(rx, ctx[k] ?? '');
+        const subject = fillTemplateVars(rawSubject, ctx);
+        const body = fillTemplateVars(rawBody, ctx);
+        const fromName = campaign.sender_name || user.split('@')[0];
+        const domain = (user.split('@')[1] || 'localhost').trim();
+        const uniqueToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        const msgId1 = `<draft1-${uniqueToken}@${domain}>`;
+
+        let bodyHtml1;
+        if (enableTracking) {
+          const tid1 = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+          DB.saveTrackingRecord({
+            id: tid1,
+            campaignId: id,
+            leadEmail: toEmail,
+            leadName: ctx.first_name,
+            companyName: ctx.company_name,
+            accountEmail: user,
+            subject,
+            draftNumber: 1,
+            messageId: msgId1
+          });
+          bodyHtml1 = buildTrackedHtml(body, `${resolvedBaseUrl}/api/track/open/${tid1}.png`);
+        }
+
+        const rawMime1 = await buildRfc822Message({
+          fromName,
+          fromEmail: user, toEmail, subject,
+          bodyText: body,
+          bodyHtml: bodyHtml1,
+          messageId: msgId1
         });
 
-        const rawMime = await buildRfc822Message({
-          fromName: campaign.sender_name || user.split('@')[0],
-          fromEmail: user, toEmail: lead.email, subject,
-          bodyText: body, bodyHtml: body.replace(/\n/g, '<br>')
-        });
-
-        await client.append(draftsFolder, rawMime, ['\\Draft']);
+        await client.append(draftsFolder, rawMime1, ['\\Draft']);
         draftsAdded++;
+
+        if (twoDraftsPerLead && secondTemplate && secondTemplate.body && secondTemplate.body.trim()) {
+          const customSubj2 = secondTemplate.subject ? fillTemplateVars(secondTemplate.subject, ctx).trim() : '';
+          const subject2 = customSubj2 || (subject.toLowerCase().startsWith('re:') ? subject : `Re: ${subject}`);
+          const body2 = fillTemplateVars(secondTemplate.body, ctx);
+          const msgId2 = `<draft2-${uniqueToken}@${domain}>`;
+
+          let bodyHtml2;
+          if (enableTracking) {
+            const tid2 = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+            DB.saveTrackingRecord({
+              id: tid2,
+              campaignId: id,
+              leadEmail: toEmail,
+              leadName: ctx.first_name,
+              companyName: ctx.company_name,
+              accountEmail: user,
+              subject: subject2,
+              draftNumber: 2,
+              messageId: msgId2
+            });
+            bodyHtml2 = buildTrackedHtml(body2, `${resolvedBaseUrl}/api/track/open/${tid2}.png`);
+          }
+
+          const rawMime2 = await buildRfc822Message({
+            fromName,
+            fromEmail: user, toEmail, subject: subject2,
+            bodyText: body2,
+            bodyHtml: bodyHtml2,
+            messageId: msgId2,
+            inReplyTo: msgId1,
+            references: msgId1
+          });
+
+          await client.append(draftsFolder, rawMime2, ['\\Draft']);
+          draftsAdded++;
+        }
+
         DB.updateLeadDraftAccount(lead.id, accId);
       }
 
@@ -253,10 +349,168 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
 // POST /api/campaigns/:id/launch-draft
 // ─────────────────────────────────────────
 app.post('/api/campaigns/:id/launch-draft', (req, res) => {
-  const campaign = DB.getCampaign(req.params.id);
+  const campaign = DB.markCampaignSent(req.params.id);
   if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
-  DB.updateCampaignStatus(req.params.id, 'running');
-  return res.json({ success: true, campaign: { id: campaign.id, status: 'running', draft_breakdown: campaign.draft_breakdown } });
+  return res.json({
+    success: true,
+    campaign: {
+      id: campaign.id,
+      status: campaign.status,
+      sent_at: campaign.sent_at,
+      draft_breakdown: campaign.draft_breakdown
+    }
+  });
+});
+
+// ─────────────────────────────────────────
+// 3b. Open Rate Tracking Pixel & Stats
+// ─────────────────────────────────────────
+app.get('/api/track/open/:trackingId', (req, res) => {
+  const cleanId = (req.params.trackingId || '').replace(/\.png$/i, '');
+  if (cleanId) {
+    DB.recordOpenHit(cleanId, { userAgent: req.headers['user-agent'] || '' });
+  }
+  res.set({
+    'Content-Type': 'image/png',
+    'Content-Length': TRANSPARENT_PIXEL_PNG.length,
+    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+    'Pragma': 'no-cache',
+    'Expires': '0'
+  });
+  return res.status(200).send(TRANSPARENT_PIXEL_PNG);
+});
+
+app.get('/api/tracking', (req, res) => {
+  const campaignId = req.query.campaignId || null;
+  const result = DB.getTrackingStats(campaignId);
+  return res.json({ success: true, ...result });
+});
+
+// Anchor tracking records to actual IMAP Sent timestamps (only for the chosen campaign's accounts)
+app.post('/api/tracking/sync-sent', async (req, res) => {
+  const { campaignId = null, imapCredentials = [], maxEmailsPerAccount = 150 } = req.body || {};
+
+  if (!campaignId) {
+    return res.status(400).json({ error: 'Please select a specific campaign first.' });
+  }
+
+  const records = DB.getTrackingRecordsForSync(campaignId);
+  if (!records || records.length === 0) {
+    return res.json({ success: true, matchedCount: 0, accountsChecked: 0, ...DB.getTrackingStats(campaignId) });
+  }
+
+  let accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
+  if (!accounts || accounts.length === 0) {
+    return res.status(400).json({ error: 'No sender accounts configured.' });
+  }
+
+  const relevantEmails = new Set(records.map(r => (r.account_email || '').toLowerCase()).filter(Boolean));
+  const camp = DB.getCampaign(campaignId);
+  if (camp && Array.isArray(camp.draft_breakdown)) {
+    camp.draft_breakdown.forEach(b => {
+      if (b && b.email && b.status === 'success') relevantEmails.add(b.email.toLowerCase());
+    });
+  }
+  const targetAccounts = accounts.filter(a => relevantEmails.has((a.user || a.email || '').toLowerCase()));
+  if (targetAccounts.length === 0) {
+    return res.json({ success: true, matchedCount: 0, accountsChecked: 0, ...DB.getTrackingStats(campaignId) });
+  }
+
+  const normalizeSubj = s => String(s || '').replace(/^(re|fwd):\s*/i, '').trim().toLowerCase();
+  const earliestCreatedMs = records.reduce((min, r) => {
+    const t = r.created_at ? new Date(r.created_at).getTime() : Date.now();
+    return t < min ? t : min;
+  }, Date.now());
+  const sinceDate = new Date(earliestCreatedMs - 86400000);
+
+  let matchedCount = 0;
+  let accountsChecked = 0;
+  const warnings = [];
+
+  for (const account of targetAccounts) {
+    const user = (account.user || account.email || '').trim();
+    const pass = account.password || account.appPassword;
+    const host = account.host || 'imap.gmail.com';
+    const port = account.port || 993;
+    if (!pass) {
+      warnings.push(`${user}: No app password — skipped.`);
+      continue;
+    }
+
+    const accRecords = records.filter(r => (r.account_email || '').toLowerCase() === user.toLowerCase());
+    const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
+
+    try {
+      await client.connect();
+      accountsChecked++;
+      const sentFolder = await detectSentMailbox(client);
+      await client.mailboxOpen(sentFolder, { readOnly: true });
+
+      let uids;
+      try {
+        uids = await client.search({ since: sinceDate });
+      } catch {
+        uids = await client.search({ all: true });
+      }
+
+      const limited = uids.slice(-maxEmailsPerAccount);
+      for (const uid of limited) {
+        try {
+          const msg = await client.fetchOne(uid, { envelope: true });
+          if (!msg?.envelope?.date) continue;
+
+          const sentDate = new Date(msg.envelope.date);
+          const sentMs = sentDate.getTime();
+          const envMsgId = msg.envelope.messageId || '';
+          const envSubjNorm = normalizeSubj(msg.envelope.subject);
+          const toAddresses = (msg.envelope.to || []).map(t => (t.address || '').toLowerCase()).filter(Boolean);
+          if (toAddresses.length === 0) continue;
+
+          // Match by exact Message-ID first, then by recipient + subject, then draft #1 fallback
+          let match = envMsgId ? accRecords.find(r => r.message_id && r.message_id === envMsgId) : null;
+          if (!match) {
+            match = accRecords.find(r => {
+              const leadEmail = (r.lead_email || '').toLowerCase();
+              const createdMs = r.created_at ? new Date(r.created_at).getTime() : 0;
+              return toAddresses.includes(leadEmail) &&
+                sentMs >= createdMs - 60000 &&
+                normalizeSubj(r.subject) === envSubjNorm;
+            });
+          }
+          if (!match) {
+            match = accRecords.find(r => {
+              const leadEmail = (r.lead_email || '').toLowerCase();
+              const createdMs = r.created_at ? new Date(r.created_at).getTime() : 0;
+              return !r.actual_sent_at &&
+                (r.draft_number || 1) === 1 &&
+                toAddresses.includes(leadEmail) &&
+                sentMs >= createdMs - 60000;
+            });
+          }
+
+          if (match) {
+            DB.anchorTrackingSentTime(match.id, sentDate.toISOString(), envMsgId || null);
+            match.actual_sent_at = sentDate.toISOString();
+            matchedCount++;
+          }
+        } catch {
+          // skip single message fetch errors
+        }
+      }
+
+      await client.logout();
+    } catch (err) {
+      warnings.push(`${user}: ${err.message}`);
+    }
+  }
+
+  return res.json({
+    success: true,
+    matchedCount,
+    accountsChecked,
+    warnings,
+    ...DB.getTrackingStats(campaignId)
+  });
 });
 
 // ─────────────────────────────────────────
@@ -473,6 +727,274 @@ app.post('/api/followups/scan', async (req, res) => {
 // ─────────────────────────────────────────
 app.get('/api/followups', (req, res) => {
   return res.json({ success: true, followups: DB.getAllFollowups() });
+});
+
+// ─────────────────────────────────────────
+// 7. Drafts Sender (IMAP Drafts -> SMTP with Delay) & Daily Sent Log
+// ─────────────────────────────────────────
+
+function resolveSmtpConfig(account) {
+  const user = (account.user || account.email || '').trim();
+  const pass = account.password || account.appPassword || '';
+  const imapHost = (account.host || '').toLowerCase();
+  const domain = (user.split('@')[1] || '').toLowerCase();
+
+  if (account.smtpHost) {
+    const port = Number(account.smtpPort) || 465;
+    return {
+      host: account.smtpHost,
+      port,
+      secure: port === 465,
+      auth: { user, pass }
+    };
+  }
+
+  if (imapHost.includes('gmail') || domain === 'gmail.com' || domain === 'googlemail.com') {
+    return { host: 'smtp.gmail.com', port: 465, secure: true, auth: { user, pass } };
+  }
+  if (imapHost.includes('yahoo') || domain.includes('yahoo.')) {
+    return { host: 'smtp.mail.yahoo.com', port: 465, secure: true, auth: { user, pass } };
+  }
+  if (imapHost.includes('outlook') || imapHost.includes('office365') || domain.includes('outlook.') || domain.includes('hotmail.') || domain.includes('live.')) {
+    return { host: 'smtp.office365.com', port: 587, secure: false, auth: { user, pass } };
+  }
+
+  const guessedHost = imapHost ? imapHost.replace(/^imap\./i, 'smtp.') : `smtp.${domain || 'gmail.com'}`;
+  return { host: guessedHost, port: 465, secure: true, auth: { user, pass } };
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// List drafts currently in IMAP Drafts folders for selected accounts
+app.post('/api/drafts/list', async (req, res) => {
+  const { imapCredentials = [], limitPerAccount = 50 } = req.body || {};
+  const accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
+  if (!accounts || accounts.length === 0) {
+    return res.status(400).json({ error: 'No sender accounts selected or configured.' });
+  }
+
+  const results = [];
+  for (const account of accounts) {
+    const user = (account.user || account.email || '').trim();
+    const pass = account.password || account.appPassword;
+    const host = account.host || 'imap.gmail.com';
+    const port = account.port || 993;
+
+    if (!user || !pass) {
+      results.push({ email: user || '(unknown)', drafts: [], error: 'Missing email or app password.' });
+      continue;
+    }
+
+    const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
+    try {
+      await client.connect();
+      const draftsFolder = await detectDraftsMailbox(client);
+      await client.mailboxOpen(draftsFolder, { readOnly: true });
+
+      const uids = await client.search({ all: true });
+      const slice = uids.slice(-limitPerAccount);
+      const drafts = [];
+
+      for (const uid of slice) {
+        try {
+          const msg = await client.fetchOne(String(uid), { envelope: true }, { uid: true });
+          if (!msg || !msg.envelope) continue;
+          const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
+          drafts.push({
+            uid,
+            accountEmail: user,
+            to: toList.join(', '),
+            subject: msg.envelope.subject || '(No Subject)',
+            date: msg.envelope.date ? new Date(msg.envelope.date).toISOString() : null,
+            messageId: msg.envelope.messageId || null
+          });
+        } catch {
+          // skip unreadable draft
+        }
+      }
+
+      await client.logout();
+      results.push({ email: user, draftsFolder, drafts: drafts.reverse(), error: null });
+    } catch (err) {
+      results.push({ email: user, drafts: [], error: err.message });
+    }
+  }
+
+  return res.json({ success: true, accounts: results });
+});
+
+// Send a single draft by IMAP UID via SMTP, delete from Drafts, and log to sent_emails
+async function sendSingleImapDraft(account, uid, deleteAfterSend = true) {
+  const user = (account.user || account.email || '').trim();
+  const pass = account.password || account.appPassword;
+  const host = account.host || 'imap.gmail.com';
+  const port = account.port || 993;
+
+  if (!user || !pass) {
+    throw new Error(`Missing email or app password for ${user || 'account'}.`);
+  }
+
+  const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
+  let toAddresses = [];
+  let subject = '(No Subject)';
+  let origMessageId = null;
+  let rawSource = null;
+
+  try {
+    await client.connect();
+    const draftsFolder = await detectDraftsMailbox(client);
+    await client.mailboxOpen(draftsFolder, { readOnly: !deleteAfterSend });
+
+    const msg = await client.fetchOne(String(uid), { source: true, envelope: true }, { uid: true });
+    if (!msg || !msg.source) {
+      throw new Error(`Draft UID ${uid} not found in ${draftsFolder}.`);
+    }
+
+    rawSource = msg.source;
+    toAddresses = (msg.envelope?.to || []).map(t => t.address).filter(Boolean);
+    subject = msg.envelope?.subject || '(No Subject)';
+    origMessageId = msg.envelope?.messageId || null;
+
+    if (toAddresses.length === 0) {
+      throw new Error(`Draft "${subject}" has no recipient (To) address.`);
+    }
+
+    const transporter = nodemailer.createTransport(resolveSmtpConfig(account));
+    const info = await transporter.sendMail({
+      envelope: { from: user, to: toAddresses },
+      raw: rawSource
+    });
+
+    if (deleteAfterSend) {
+      try {
+        await client.messageDelete(String(uid), { uid: true });
+      } catch (delErr) {
+        console.warn(`Could not delete draft UID ${uid} after send:`, delErr.message);
+      }
+    }
+
+    await client.logout();
+
+    const { record } = DB.recordSentEmail({
+      accountEmail: user,
+      toEmail: toAddresses.join(', '),
+      subject,
+      messageId: info.messageId || origMessageId,
+      sentAt: new Date().toISOString(),
+      source: 'draft_send'
+    });
+
+    return record;
+  } catch (err) {
+    try { await client.logout(); } catch {}
+    throw err;
+  }
+}
+
+app.post('/api/drafts/send-one', async (req, res) => {
+  const { account, uid, deleteAfterSend = true } = req.body || {};
+  if (!account || uid === undefined || uid === null) {
+    return res.status(400).json({ error: 'account and uid are required.' });
+  }
+  try {
+    const sent = await sendSingleImapDraft(account, uid, deleteAfterSend);
+    return res.json({ success: true, sent });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Batch send drafts across selected accounts with delayMs (default 2000ms) after each send
+app.post('/api/drafts/send-batch', async (req, res) => {
+  const { items = [], delayMs = 2000, deleteAfterSend = true } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'items array is required.' });
+  }
+
+  const results = [];
+  for (let i = 0; i < items.length; i++) {
+    const { account, uid } = items[i];
+    try {
+      const sent = await sendSingleImapDraft(account, uid, deleteAfterSend);
+      results.push({ success: true, sent });
+    } catch (err) {
+      results.push({ success: false, email: account?.email, uid, error: err.message });
+    }
+    if (i < items.length - 1 && delayMs > 0) {
+      await sleep(delayMs);
+    }
+  }
+
+  return res.json({ success: true, results });
+});
+
+// Get sent emails grouped by day
+app.get('/api/sent-emails', (req, res) => {
+  const { day = null, accountEmail = null } = req.query || {};
+  return res.json({ success: true, ...DB.getSentEmails({ day: day || null, accountEmail: accountEmail || null }) });
+});
+
+// Sync recent Sent folder emails from IMAP into daily sent log
+app.post('/api/sent-emails/sync', async (req, res) => {
+  const { imapCredentials = [], maxEmailsPerAccount = 50 } = req.body || {};
+  const accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
+  if (!accounts || accounts.length === 0) {
+    return res.status(400).json({ error: 'No sender accounts selected or configured.' });
+  }
+
+  let addedCount = 0;
+  const warnings = [];
+
+  for (const account of accounts) {
+    const user = (account.user || account.email || '').trim();
+    const pass = account.password || account.appPassword;
+    const host = account.host || 'imap.gmail.com';
+    const port = account.port || 993;
+
+    if (!user || !pass) {
+      warnings.push(`${user || 'account'}: Missing app password — skipped.`);
+      continue;
+    }
+
+    const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
+    try {
+      await client.connect();
+      const sentFolder = await detectSentMailbox(client);
+      await client.mailboxOpen(sentFolder, { readOnly: true });
+
+      const uids = await client.search({ all: true });
+      const slice = uids.slice(-maxEmailsPerAccount);
+
+      for (const uid of slice) {
+        try {
+          const msg = await client.fetchOne(String(uid), { envelope: true }, { uid: true });
+          if (!msg?.envelope?.date) continue;
+          const toList = (msg.envelope.to || []).map(t => t.address).filter(Boolean);
+          if (toList.length === 0) continue;
+
+          const { inserted } = DB.recordSentEmail({
+            accountEmail: user,
+            toEmail: toList.join(', '),
+            subject: msg.envelope.subject || '(No Subject)',
+            messageId: msg.envelope.messageId || `imap_${user}_${uid}`,
+            sentAt: new Date(msg.envelope.date).toISOString(),
+            source: 'imap_sync'
+          });
+          if (inserted) addedCount++;
+        } catch {
+          // skip unreadable message
+        }
+      }
+
+      await client.logout();
+    } catch (err) {
+      warnings.push(`${user}: ${err.message}`);
+    }
+  }
+
+  return res.json({ success: true, addedCount, warnings, ...DB.getSentEmails() });
 });
 
 module.exports = app;
