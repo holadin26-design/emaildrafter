@@ -185,12 +185,19 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
     twoDraftsPerLead = false,
     secondTemplate = null,
     enableTracking = false,
-    trackingBaseUrl = ''
+    trackingBaseUrl = '',
+    template = null,
+    valueProp = undefined,
+    senderName = undefined
   } = req.body;
   const resolvedBaseUrl = (trackingBaseUrl || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
 
-  const campaign = DB.getCampaign(id);
+  let campaign = DB.getCampaign(id);
   if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
+  if (template && (template.subject || template.body)) {
+    DB.updateCampaignTemplate(id, { template, valueProp, senderName });
+    campaign = DB.getCampaign(id);
+  }
   if (campaign.status !== 'draft' && !force) return res.status(400).json({ error: `Campaign status is ${campaign.status}` });
   if (campaign.draft_breakdown && campaign.draft_breakdown.length > 0 && !force) {
     return res.json({ success: true, message: 'Drafts already generated', summary: campaign.draft_breakdown });
@@ -527,9 +534,12 @@ app.post('/api/tracking/sync-sent', async (req, res) => {
 });
 
 // ─────────────────────────────────────────
-// 4. Get Campaign
-// GET /api/campaigns/:id
+// 4. List & Get Campaigns
 // ─────────────────────────────────────────
+app.get('/api/campaigns', (req, res) => {
+  return res.json({ success: true, campaigns: DB.getAllCampaignsSummary() });
+});
+
 app.get('/api/campaigns/:id', (req, res) => {
   const campaign = DB.getCampaign(req.params.id);
   if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
@@ -807,7 +817,7 @@ app.get('/api/drafts/latest-batch', (req, res) => {
 
 // List drafts currently in IMAP Drafts folders for selected accounts
 app.post('/api/drafts/list', async (req, res) => {
-  const { imapCredentials = [], limitPerAccount = 50, onlyToday = false, latestBatchOnly = false } = req.body || {};
+  const { imapCredentials = [], limitPerAccount = 500, onlyToday = false, latestBatchOnly = false } = req.body || {};
   let accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
   if (!accounts || accounts.length === 0) {
     return res.status(400).json({ error: 'No sender accounts selected or configured.' });
@@ -883,7 +893,8 @@ app.post('/api/drafts/list', async (req, res) => {
       }
 
       await client.logout();
-      return { email: user, draftsFolder, totalInFolder: uids.length, newestDate, drafts: drafts.reverse(), error: null };
+      drafts.sort((a, b) => b.uid - a.uid);
+      return { email: user, draftsFolder, totalInFolder: uids.length, newestDate, drafts, error: null };
     } catch (err) {
       try { await client.logout(); } catch {}
       return { email: user, drafts: [], error: err.message };
@@ -1217,7 +1228,7 @@ app.post('/api/drafts/start-job', async (req, res) => {
           uids = await client.search({ all: true }, { uid: true });
         }
         uids.sort((a, b) => a - b);
-        const slice = uids.slice(-50);
+        const slice = uids.slice(-500);
         if (slice.length > 0) {
           for await (const msg of client.fetch(slice.join(','), { envelope: true, internalDate: true, uid: true }, { uid: true })) {
             try {

@@ -203,6 +203,38 @@ module.exports = {
     }
   },
 
+  getAllCampaignsSummary() {
+    const data = readDB();
+    const leadCounts = new Map();
+    for (const l of (data.leads || [])) {
+      leadCounts.set(l.campaign_id, (leadCounts.get(l.campaign_id) || 0) + 1);
+    }
+    return (data.campaigns || [])
+      .map(c => ({
+        id: c.id,
+        title: c.title,
+        status: c.status,
+        template: c.template || {},
+        value_prop: c.value_prop || '',
+        sender_name: c.sender_name || '',
+        draft_breakdown: c.draft_breakdown || [],
+        lead_count: leadCounts.get(c.id) || 0,
+        created_at: c.created_at
+      }))
+      .reverse();
+  },
+
+  updateCampaignTemplate(id, { template, valueProp, senderName } = {}) {
+    const data = readDB();
+    const campaign = data.campaigns.find(c => c.id === id);
+    if (!campaign) return null;
+    if (template) campaign.template = template;
+    if (valueProp !== undefined) campaign.value_prop = valueProp;
+    if (senderName !== undefined) campaign.sender_name = senderName;
+    writeDB(data);
+    return campaign;
+  },
+
   updateLeadDraftAccount(leadId, accountId) {
     const data = readDB();
     const lead = data.leads.find(l => l.id === leadId);

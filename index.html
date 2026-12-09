@@ -1248,6 +1248,25 @@ body {
         </div>
       </section>
 
+      <!-- Section 3b: Saved Campaigns (Load & Re-Draft with New Copy) -->
+      <section class="card" style="padding:16px 20px;">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <h2><span class="step-num">♻</span> Saved Campaigns (Re-Draft with New Copy)</h2>
+            <p class="card-desc">Load a previously drafted campaign's leads &amp; accounts, edit the subject/body below, and re-draft.</p>
+          </div>
+          <button id="refresh-saved-campaigns-btn" class="btn btn-ghost btn-sm" type="button">↻ Refresh</button>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <select id="saved-campaign-select" class="form-input" style="flex:1; min-width:240px;">
+            <option value="">Select a saved campaign to re-draft...</option>
+          </select>
+          <button id="load-saved-campaign-btn" class="btn btn-secondary" type="button">
+            Load Campaign Leads &amp; Copy
+          </button>
+        </div>
+      </section>
+
       <!-- Section 4: Template Editor -->
       <section class="card template-card">
         <div class="card-header">
@@ -1356,6 +1375,11 @@ Best,
             <polyline points="7 3 7 8 15 8"></polyline>
           </svg>
           Save Drafts to Real IMAP Folders
+        </button>
+      </div>
+      <div id="redraft-action-bar" class="hidden" style="margin-top:10px;">
+        <button id="redraft-campaign-btn" class="btn btn-primary btn-lg btn-full" type="button">
+          ♻ Re-Draft Loaded Campaign with New Subject &amp; Copy
         </button>
       </div>
 

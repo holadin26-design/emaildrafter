@@ -21,7 +21,8 @@
     stopSendingRequested: false,
     activeInput: null,
     activeFilter: 'ALL',
-    currentCampaignId: null
+    currentCampaignId: null,
+    loadedCampaignIdForRedraft: null
   };
 
   // DOM Element Selectors
@@ -759,6 +760,7 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       if (saveData.latestBatch && typeof applyLatestBatchSelection === 'function') {
         applyLatestBatchSelection(saveData.latestBatch);
       }
+      if (typeof loadSavedCampaignsList === 'function') loadSavedCampaignsList();
       if (enableTracking) loadTrackingStats();
       showToast(`Drafts created directly in IMAP mailboxes!`, 'success');
 
@@ -1670,7 +1672,7 @@ ${d.body}`;
       const res = await fetch(`${API_BASE_URL}/drafts/list`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 50, onlyToday, latestBatchOnly })
+        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 500, onlyToday, latestBatchOnly })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -2043,7 +2045,187 @@ ${d.body}`;
     } catch {}
   }
 
+  function csvEscapeCell(val) {
+    const str = String(val === undefined || val === null ? '' : val);
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  async function loadSavedCampaignsList() {
+    const selectEl = document.getElementById('saved-campaign-select');
+    if (!selectEl) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/campaigns`);
+      const data = await res.json();
+      if (!data.success) return;
+
+      const prev = selectEl.value;
+      selectEl.innerHTML = '<option value="">Select a saved campaign to re-draft...</option>';
+      (data.campaigns || [])
+        .filter(c => c.lead_count > 0)
+        .forEach(c => {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          const dateStr = c.created_at
+            ? new Date(c.created_at).toLocaleString([], { timeZone: 'Asia/Dubai', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+            : '';
+          const accCount = Array.isArray(c.draft_breakdown) ? c.draft_breakdown.filter(b => b.status === 'success').length : 0;
+          const subjPreview = c.template?.subject ? ` · "${c.template.subject.slice(0, 28)}"` : '';
+          opt.textContent = `${c.title} (${c.lead_count} leads${accCount ? `, ${accCount} accs` : ''}${dateStr ? `, ${dateStr}` : ''}${subjPreview})`;
+          selectEl.appendChild(opt);
+        });
+      if (prev) selectEl.value = prev;
+    } catch {}
+  }
+
+  async function loadCampaignIntoEditor() {
+    const selectEl = document.getElementById('saved-campaign-select');
+    const campaignId = selectEl ? selectEl.value : '';
+    if (!campaignId) {
+      showToast('Please select a saved campaign first.', 'info');
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/campaigns/${encodeURIComponent(campaignId)}`);
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.campaign) {
+        throw new Error(data.error || 'Campaign not found');
+      }
+
+      const camp = data.campaign;
+      const leads = camp.leads || [];
+      if (leads.length === 0) {
+        showToast('This campaign has 0 saved leads.', 'info');
+        return;
+      }
+
+      // Build CSV from saved campaign leads
+      const csvLines = ['first_name,company_name,email,trigger'];
+      leads.forEach(l => {
+        const emailVal = Array.isArray(l.emails) && l.emails.length > 0 ? l.emails.join(', ') : (l.email || '');
+        csvLines.push([
+          csvEscapeCell(l.first_name || ''),
+          csvEscapeCell(l.company_name || ''),
+          csvEscapeCell(emailVal),
+          csvEscapeCell(l.trigger_note || '')
+        ].join(','));
+      });
+      DOM.csvInput.value = csvLines.join('\n');
+      handleCSVUpdate();
+
+      // Load template & variables
+      if (camp.template?.subject !== undefined) DOM.templateSubject.value = camp.template.subject;
+      if (camp.template?.body !== undefined) DOM.templateBody.value = camp.template.body;
+      if (camp.value_prop !== undefined) DOM.valuePropInput.value = camp.value_prop;
+      if (camp.sender_name !== undefined) DOM.senderNameInput.value = camp.sender_name;
+
+      // Pre-select the campaign's accounts in Step 1 if recorded
+      const campAccs = (camp.draft_breakdown || [])
+        .filter(b => b && b.email && b.status === 'success')
+        .map(b => b.email.toLowerCase());
+      if (campAccs.length > 0) {
+        const accSet = new Set(campAccs);
+        state.accounts.forEach(a => {
+          a.selected = accSet.has((a.email || '').toLowerCase());
+        });
+        saveAccounts();
+      }
+
+      state.loadedCampaignIdForRedraft = camp.id;
+      const redraftBar = document.getElementById('redraft-action-bar');
+      if (redraftBar) redraftBar.classList.remove('hidden');
+
+      showToast(`Loaded "${camp.title}" (${leads.length} leads). Edit subject/body and click Re-Draft!`, 'success');
+    } catch (err) {
+      showToast(`Load Campaign Error: ${err.message}`, 'info');
+    }
+  }
+
+  async function redraftLoadedCampaign() {
+    const campaignId = state.loadedCampaignIdForRedraft;
+    if (!campaignId) {
+      showToast('Load a saved campaign first.', 'info');
+      return;
+    }
+
+    const selectedAccounts = getSelectedAccounts();
+    if (selectedAccounts.length === 0) {
+      showToast('Please select at least 1 sender account in Step 1.', 'info');
+      return;
+    }
+
+    const twoDraftsToggle = document.getElementById('two-drafts-toggle');
+    const twoDraftsPerLead = !!(twoDraftsToggle && twoDraftsToggle.checked);
+    const subj2El = document.getElementById('template-subject-2');
+    const body2El = document.getElementById('template-body-2');
+    const secondTemplate = twoDraftsPerLead
+      ? { subject: subj2El ? subj2El.value : '', body: body2El ? body2El.value : '' }
+      : null;
+
+    const trackingToggle = document.getElementById('enable-tracking-toggle');
+    const trackingUrlEl = document.getElementById('tracking-base-url');
+    const enableTracking = !!(trackingToggle && trackingToggle.checked);
+    const trackingBaseUrl = (trackingUrlEl && trackingUrlEl.value.trim()) || window.location.origin;
+
+    const redraftBtn = document.getElementById('redraft-campaign-btn');
+    if (redraftBtn) {
+      redraftBtn.disabled = true;
+      redraftBtn.textContent = '⏳ Re-Drafting Campaign to IMAP...';
+    }
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/campaigns/${encodeURIComponent(campaignId)}/save-drafts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          force: true,
+          imapCredentials: selectedAccounts,
+          twoDraftsPerLead,
+          secondTemplate,
+          enableTracking,
+          trackingBaseUrl,
+          template: {
+            subject: DOM.templateSubject.value,
+            body: DOM.templateBody.value
+          },
+          valueProp: DOM.valuePropInput.value,
+          senderName: DOM.senderNameInput.value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to re-draft campaign');
+      }
+
+      generateCampaign();
+      renderImapBreakdown(data.summary, state.parsedContacts.length);
+      if (data.latestBatch) applyLatestBatchSelection(data.latestBatch);
+      loadSavedCampaignsList();
+      showToast(`Re-drafted campaign with new subject & copy!`, 'success');
+    } catch (err) {
+      showToast(`Re-Draft Error: ${err.message}`, 'info');
+    } finally {
+      if (redraftBtn) {
+        redraftBtn.disabled = false;
+        redraftBtn.textContent = '♻ Re-Draft Loaded Campaign with New Subject & Copy';
+      }
+    }
+  }
+
   function setupSendDraftsAndDailySentListeners() {
+    const refreshCampsBtn = document.getElementById('refresh-saved-campaigns-btn');
+    if (refreshCampsBtn) refreshCampsBtn.addEventListener('click', loadSavedCampaignsList);
+
+    const loadCampBtn = document.getElementById('load-saved-campaign-btn');
+    if (loadCampBtn) loadCampBtn.addEventListener('click', loadCampaignIntoEditor);
+
+    const redraftBtn = document.getElementById('redraft-campaign-btn');
+    if (redraftBtn) redraftBtn.addEventListener('click', redraftLoadedCampaign);
+
+    loadSavedCampaignsList();
     const latestAccountsBtn = document.getElementById('select-latest-drafted-accounts-btn');
     if (latestAccountsBtn) {
       latestAccountsBtn.addEventListener('click', () => syncLatestDraftedAccounts(true));
