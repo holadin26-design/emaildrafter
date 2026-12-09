@@ -1954,11 +1954,11 @@ ${d.body}`;
         const rowsHtml = (dayGroup.emails || []).map(em => {
           const timeStr = em.sent_at ? new Date(em.sent_at).toLocaleTimeString([], { timeZone: 'Asia/Dubai', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
           return `
-            <div style="display:grid; grid-template-columns: 78px 1fr 1fr 1.2fr; gap:8px; padding:7px 10px; border-top:1px solid var(--border-color); font-size:0.8rem; align-items:center;">
-              <span style="color:var(--text-dim); font-family:var(--font-mono); font-size:0.74rem;">${escapeHTML(timeStr)}</span>
-              <span style="color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(em.account_email)}">${escapeHTML(em.account_email)}</span>
-              <span style="color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(em.to_email)}">→ ${escapeHTML(em.to_email)}</span>
-              <span style="color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(em.subject)}">${escapeHTML(em.subject)}</span>
+            <div class="sent-email-row">
+              <span class="sent-row-time">${escapeHTML(timeStr)}</span>
+              <span class="sent-row-from" title="${escapeHTML(em.account_email)}">${escapeHTML(em.account_email)}</span>
+              <span class="sent-row-to" title="${escapeHTML(em.to_email)}">→ ${escapeHTML(em.to_email)}</span>
+              <span class="sent-row-subj" title="${escapeHTML(em.subject)}">${escapeHTML(em.subject)}</span>
             </div>
           `;
         }).join('');

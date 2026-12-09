@@ -819,3 +819,143 @@ body {
   font-size: 0.78rem;
   color: var(--text-dim);
 }
+
+/* Sent Emails by Day Row & 3-Column Metrics */
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.sent-email-row {
+  display: grid;
+  grid-template-columns: 82px 1fr 1fr 1.2fr;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.8rem;
+  align-items: center;
+}
+
+.sent-row-time {
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+}
+
+.sent-row-from,
+.sent-row-to,
+.sent-row-subj {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sent-row-from,
+.sent-row-subj {
+  color: var(--text-muted);
+}
+
+.sent-row-to {
+  color: var(--text-main);
+}
+
+/* Mobile Responsive Styles */
+@media (max-width: 640px) {
+  body {
+    padding: 12px 10px;
+    overflow-x: hidden;
+  }
+
+  .app-container {
+    gap: 16px;
+  }
+
+  .brand h1 {
+    font-size: 1.15rem;
+    line-height: 1.3;
+  }
+
+  .card {
+    padding: 16px 14px;
+    border-radius: 12px;
+  }
+
+  .card-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .card-header h2 {
+    font-size: 1.05rem;
+  }
+
+  .actions-row {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .actions-row select.form-input {
+    flex: 1 1 100%;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .actions-row .btn {
+    flex: 1 1 auto;
+  }
+
+  .grid-3,
+  .grid-4,
+  .fu-config-grid {
+    grid-template-columns: 1fr !important;
+    gap: 10px;
+  }
+
+  .account-chip {
+    max-width: 100%;
+    font-size: 0.78rem;
+  }
+
+  .account-chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .form-input,
+  .form-textarea,
+  select.form-input {
+    font-size: 16px;
+  }
+
+  .btn {
+    min-height: 40px;
+  }
+
+  .sent-email-row {
+    grid-template-columns: 1fr;
+    gap: 3px;
+    padding: 10px 12px;
+  }
+
+  .sent-row-from,
+  .sent-row-to,
+  .sent-row-subj {
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .toast-container {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+  }
+
+  .toast {
+    width: 100%;
+  }
+}
