@@ -823,6 +823,10 @@ function buildCampaignMatcher(campaignId) {
   if (camp.drafts_manifest && Array.isArray(camp.drafts_manifest.drafts) && camp.drafts_manifest.drafts.length > 0) {
     return buildLatestBatchMatcher(camp.drafts_manifest);
   }
+  const latest = DB.getLatestDraftBatch();
+  if (latest && latest.campaignId === campaignId && Array.isArray(latest.drafts) && latest.drafts.length > 0) {
+    return buildLatestBatchMatcher(latest);
+  }
   // Fallback for older campaigns saved before drafts_manifest: match by accounts + lead emails
   const allowedAccounts = new Set(
     (camp.draft_breakdown || [])
@@ -1149,33 +1153,150 @@ async function runDraftSendJob(accountMap, delayMs, deleteAfterSend) {
 
     await Promise.all(Array.from(byAccount.entries()).map(async ([accKey, accItems]) => {
       const account = accountMap.get(accKey);
-      for (let i = 0; i < accItems.length; i++) {
-        if (draftSendJob.status === 'stopping') return;
-
-        const item = accItems[i];
-        item.status = 'sending';
-        draftSendJob.currentAccount = item.accountEmail;
-        draftSendJob.currentTo = item.to;
-        draftSendJob.currentSubject = item.subject;
-        draftSendJob.statusText = `Parallel (${totalAccounts} accs): ${draftSendJob.sentCount}/${draftSendJob.total} sent — sending ${item.accountEmail} → ${item.to}...`;
-
-        try {
-          if (!account) throw new Error(`Credentials missing for ${item.accountEmail}`);
-          await sendSingleImapDraft(account, item.uid, deleteAfterSend);
-          item.status = 'sent';
-          draftSendJob.sentCount++;
-        } catch (err) {
+      if (!account) {
+        accItems.forEach(item => {
           item.status = 'failed';
-          item.error = err.message;
+          item.error = `Credentials missing for ${item.accountEmail}`;
           draftSendJob.failedCount++;
+          draftSendJob.processed++;
+        });
+        return;
+      }
+
+      const user = (account.user || account.email || '').trim();
+      const pass = account.password || account.appPassword;
+      const host = account.host || 'imap.gmail.com';
+      const port = account.port || 993;
+      const smtpBase = resolveSmtpConfig(account);
+
+      let client = null;
+      let draftsFolder = null;
+      let sentFolder = null;
+      let transporter = nodemailer.createTransport({
+        ...smtpBase,
+        pool: true,
+        maxConnections: 1,
+        maxMessages: 200,
+        connectionTimeout: 20000,
+        greetingTimeout: 20000,
+        socketTimeout: 30000
+      });
+
+      const ensureConnected = async () => {
+        if (client && client.usable) return;
+        if (client) {
+          try { await client.logout(); } catch {}
+        }
+        client = new ImapFlow({
+          host,
+          port,
+          secure: true,
+          auth: { user, pass },
+          logger: false,
+          connectionTimeout: 20000,
+          greetingTimeout: 20000,
+          socketTimeout: 30000
+        });
+        await client.connect();
+        draftsFolder = await detectDraftsMailbox(client);
+        if (!smtpBase.host.includes('gmail.com')) {
+          sentFolder = await detectSentMailbox(client);
+        }
+        await client.mailboxOpen(draftsFolder, { readOnly: !deleteAfterSend });
+      };
+
+      const sendItemWithConn = async (item) => {
+        await ensureConnected();
+        const msg = await client.fetchOne(String(item.uid), { source: true, envelope: true }, { uid: true });
+        if (!msg || !msg.source) {
+          throw new Error(`Draft UID ${item.uid} not found in ${draftsFolder}.`);
+        }
+        const toAddresses = (msg.envelope?.to || []).map(t => t.address).filter(Boolean);
+        const subject = msg.envelope?.subject || item.subject || '(No Subject)';
+        if (toAddresses.length === 0) {
+          throw new Error(`Draft "${subject}" has no recipient (To) address.`);
         }
 
-        draftSendJob.processed++;
+        const { raw: preparedRaw, messageId: freshMsgId } = prepareRawForSend(msg.source, user);
+        const info = await transporter.sendMail({
+          envelope: { from: user, to: toAddresses },
+          raw: preparedRaw
+        });
 
-        if (i < accItems.length - 1 && draftSendJob.status !== 'stopping' && delayMs > 0) {
-          draftSendJob.statusText = `Parallel (${totalAccounts} accs): ${draftSendJob.sentCount}/${draftSendJob.total} sent (${(delayMs / 1000).toFixed(1)}s delay per account)...`;
-          await sleep(delayMs);
+        if (!smtpBase.host.includes('gmail.com') && sentFolder) {
+          try {
+            await client.append(sentFolder, preparedRaw, ['\\Seen']);
+          } catch {}
         }
+
+        if (deleteAfterSend) {
+          try {
+            await client.messageDelete(String(item.uid), { uid: true });
+          } catch (delErr) {
+            console.warn(`Could not delete draft UID ${item.uid} after send:`, delErr.message);
+          }
+        }
+
+        DB.recordSentEmail({
+          accountEmail: user,
+          toEmail: toAddresses.join(', '),
+          subject,
+          messageId: info.messageId || freshMsgId,
+          sentAt: new Date().toISOString(),
+          source: 'draft_send'
+        });
+      };
+
+      try {
+        for (let i = 0; i < accItems.length; i++) {
+          if (draftSendJob.status === 'stopping') return;
+
+          const item = accItems[i];
+          item.status = 'sending';
+          draftSendJob.currentAccount = item.accountEmail;
+          draftSendJob.currentTo = item.to;
+          draftSendJob.currentSubject = item.subject;
+          draftSendJob.statusText = `Parallel (${totalAccounts} accs): ${draftSendJob.sentCount}/${draftSendJob.total} sent — sending ${item.accountEmail} → ${item.to}...`;
+
+          try {
+            await sendItemWithConn(item);
+            item.status = 'sent';
+            draftSendJob.sentCount++;
+          } catch (err) {
+            // Reset connections and retry once on transient socket/auth drops
+            try { if (client) await client.logout(); } catch {}
+            client = null;
+            try {
+              transporter.close();
+              transporter = nodemailer.createTransport({
+                ...smtpBase,
+                pool: true,
+                maxConnections: 1,
+                maxMessages: 200,
+                connectionTimeout: 20000,
+                greetingTimeout: 20000,
+                socketTimeout: 30000
+              });
+              await sendItemWithConn(item);
+              item.status = 'sent';
+              draftSendJob.sentCount++;
+            } catch (retryErr) {
+              item.status = 'failed';
+              item.error = retryErr.message;
+              draftSendJob.failedCount++;
+            }
+          }
+
+          draftSendJob.processed++;
+
+          if (i < accItems.length - 1 && draftSendJob.status !== 'stopping' && delayMs > 0) {
+            draftSendJob.statusText = `Parallel (${totalAccounts} accs): ${draftSendJob.sentCount}/${draftSendJob.total} sent (${(delayMs / 1000).toFixed(1)}s delay per account)...`;
+            await sleep(delayMs);
+          }
+        }
+      } finally {
+        try { if (client) await client.logout(); } catch {}
+        try { transporter.close(); } catch {}
       }
     }));
 
