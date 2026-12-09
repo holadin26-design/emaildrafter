@@ -807,7 +807,9 @@ function buildLatestBatchMatcher(batch) {
       const accLower = (accountEmail || '').toLowerCase();
       if (allowedAccounts.size > 0 && !allowedAccounts.has(accLower)) return false;
       const mid = msg?.envelope?.messageId;
-      if (mid && msgIds.has(mid)) return true;
+      if (msgIds.size > 0) {
+        return !!(mid && msgIds.has(mid));
+      }
       const toStr = (msg?.envelope?.to || []).map(t => (t.address || '').toLowerCase()).filter(Boolean).join(', ');
       const subj = msg?.envelope?.subject || '';
       return fallbackKeys.has(`${accLower}|${toStr}|${subj}`);
