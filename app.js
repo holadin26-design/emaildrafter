@@ -2102,17 +2102,34 @@ ${d.body}`;
         return;
       }
 
-      // Build CSV from saved campaign leads
-      const csvLines = ['first_name,company_name,email,trigger'];
-      leads.forEach(l => {
-        const emailVal = Array.isArray(l.emails) && l.emails.length > 0 ? l.emails.join(', ') : (l.email || '');
-        csvLines.push([
-          csvEscapeCell(l.first_name || ''),
-          csvEscapeCell(l.company_name || ''),
-          csvEscapeCell(emailVal),
-          csvEscapeCell(l.trigger_note || '')
-        ].join(','));
-      });
+      // Build CSV preserving the exact original columns from when the campaign was first drafted
+      const hasRawRows = leads.some(l => l.raw_row && typeof l.raw_row === 'object' && Object.keys(l.raw_row).length > 0);
+      let csvLines = [];
+      if (hasRawRows) {
+        const colSet = new Set();
+        leads.forEach(l => {
+          if (l.raw_row && typeof l.raw_row === 'object') {
+            Object.keys(l.raw_row).forEach(k => colSet.add(k));
+          }
+        });
+        const cols = Array.from(colSet);
+        csvLines.push(cols.map(csvEscapeCell).join(','));
+        leads.forEach(l => {
+          const rowObj = l.raw_row || {};
+          csvLines.push(cols.map(c => csvEscapeCell(rowObj[c] !== undefined ? rowObj[c] : '')).join(','));
+        });
+      } else {
+        csvLines.push('first_name,company_name,email,trigger');
+        leads.forEach(l => {
+          const emailVal = Array.isArray(l.emails) && l.emails.length > 0 ? l.emails.join(', ') : (l.email || '');
+          csvLines.push([
+            csvEscapeCell(l.first_name || ''),
+            csvEscapeCell(l.company_name || ''),
+            csvEscapeCell(emailVal),
+            csvEscapeCell(l.trigger_note || '')
+          ].join(','));
+        });
+      }
       DOM.csvInput.value = csvLines.join('\n');
       handleCSVUpdate();
 

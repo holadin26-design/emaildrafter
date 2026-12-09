@@ -163,6 +163,7 @@ module.exports = {
         email: joinedEmail,
         emails: extractedEmails,
         trigger_note: l.trigger || l.trigger_note || '',
+        raw_row: { ...l },
         draft_account_id: null,
         status: 'pending',
         created_at: now
