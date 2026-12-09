@@ -1667,12 +1667,14 @@ ${d.body}`;
     const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
     const onlyLatestEl = document.getElementById('only-latest-batch-drafts');
     const latestBatchOnly = onlyLatestEl ? onlyLatestEl.checked : true;
+    const sendCampSelect = document.getElementById('send-campaign-select');
+    const campaignId = sendCampSelect && sendCampSelect.value ? sendCampSelect.value : null;
 
     try {
       const res = await fetch(`${API_BASE_URL}/drafts/list`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 500, onlyToday, latestBatchOnly })
+        body: JSON.stringify({ imapCredentials: selected, limitPerAccount: 500, onlyToday, latestBatchOnly, campaignId })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -1836,11 +1838,13 @@ ${d.body}`;
     const deleteCheckbox = document.getElementById('delete-draft-after-send');
     const onlyTodayEl = document.getElementById('only-today-drafts');
     const onlyLatestEl = document.getElementById('only-latest-batch-drafts');
+    const sendCampSelect = document.getElementById('send-campaign-select');
     const delaySec = Math.max(0, Number(delayInput ? delayInput.value : 2) || 2);
     const delayMs = Math.round(delaySec * 1000);
     const deleteAfterSend = deleteCheckbox ? deleteCheckbox.checked : true;
     const onlyToday = onlyTodayEl ? onlyTodayEl.checked : true;
     const latestBatchOnly = onlyLatestEl ? onlyLatestEl.checked : true;
+    const campaignId = sendCampSelect && sendCampSelect.value ? sendCampSelect.value : null;
 
     let itemsPayload = null;
     if (state.loadedDrafts.length > 0) {
@@ -1871,6 +1875,7 @@ ${d.body}`;
           delayMs,
           onlyToday,
           latestBatchOnly,
+          campaignId,
           deleteAfterSend,
           tzOffsetMinutes: new Date().getTimezoneOffset()
         })
@@ -2053,19 +2058,25 @@ ${d.body}`;
     return str;
   }
 
+  let cachedCampaignsSummary = [];
+
   async function loadSavedCampaignsList() {
     const selectEl = document.getElementById('saved-campaign-select');
-    if (!selectEl) return;
+    const sendCampSelect = document.getElementById('send-campaign-select');
+    if (!selectEl && !sendCampSelect) return;
     try {
       const res = await fetch(`${API_BASE_URL}/campaigns`);
       const data = await res.json();
       if (!data.success) return;
 
-      const prev = selectEl.value;
-      selectEl.innerHTML = '<option value="">Select a saved campaign to re-draft...</option>';
-      (data.campaigns || [])
-        .filter(c => c.lead_count > 0)
-        .forEach(c => {
+      const list = (data.campaigns || []).filter(c => c.lead_count > 0);
+      cachedCampaignsSummary = list;
+
+      const buildOpts = (el, defaultLabel) => {
+        if (!el) return;
+        const prev = el.value;
+        el.innerHTML = `<option value="">${defaultLabel}</option>`;
+        list.forEach(c => {
           const opt = document.createElement('option');
           opt.value = c.id;
           const dateStr = c.created_at
@@ -2074,9 +2085,13 @@ ${d.body}`;
           const accCount = Array.isArray(c.draft_breakdown) ? c.draft_breakdown.filter(b => b.status === 'success').length : 0;
           const subjPreview = c.template?.subject ? ` · "${c.template.subject.slice(0, 28)}"` : '';
           opt.textContent = `${c.title} (${c.lead_count} leads${accCount ? `, ${accCount} accs` : ''}${dateStr ? `, ${dateStr}` : ''}${subjPreview})`;
-          selectEl.appendChild(opt);
+          el.appendChild(opt);
         });
-      if (prev) selectEl.value = prev;
+        if (prev) el.value = prev;
+      };
+
+      buildOpts(selectEl, 'Select a saved campaign to re-draft...');
+      buildOpts(sendCampSelect, 'Latest Drafted Batch (Auto)');
     } catch {}
   }
 
@@ -2241,6 +2256,31 @@ ${d.body}`;
 
     const redraftBtn = document.getElementById('redraft-campaign-btn');
     if (redraftBtn) redraftBtn.addEventListener('click', redraftLoadedCampaign);
+
+    const sendCampSelect = document.getElementById('send-campaign-select');
+    if (sendCampSelect) {
+      sendCampSelect.addEventListener('change', () => {
+        const cid = sendCampSelect.value;
+        state.loadedDrafts = [];
+        renderLoadedDrafts(false);
+        if (!cid) {
+          syncLatestDraftedAccounts(false);
+          return;
+        }
+        const camp = cachedCampaignsSummary.find(c => c.id === cid);
+        if (camp && Array.isArray(camp.draft_breakdown) && camp.draft_breakdown.length > 0) {
+          const allowed = new Set(
+            camp.draft_breakdown.filter(b => b && b.email && b.status === 'success').map(b => b.email.toLowerCase())
+          );
+          if (allowed.size > 0) {
+            state.accounts.forEach(acc => {
+              acc.sendSelected = allowed.has((acc.email || '').trim().toLowerCase());
+            });
+            saveAccounts();
+          }
+        }
+      });
+    }
 
     loadSavedCampaignsList();
     const latestAccountsBtn = document.getElementById('select-latest-drafted-accounts-btn');

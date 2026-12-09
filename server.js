@@ -346,11 +346,15 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
   }
 
   DB.updateCampaignDraftBreakdown(id, summary);
+  const successAccounts = summary.filter(s => s.status === 'success').map(s => s.email);
+  if (batchDrafts.length > 0) {
+    DB.saveCampaignDraftsManifest(id, { accounts: successAccounts, drafts: batchDrafts });
+  }
   const latestBatch = batchDrafts.length > 0
     ? DB.saveLatestDraftBatch({
         campaignId: id,
         title: campaign.title,
-        accounts: summary.filter(s => s.status === 'success').map(s => s.email),
+        accounts: successAccounts,
         drafts: batchDrafts
       })
     : null;
@@ -811,19 +815,56 @@ function buildLatestBatchMatcher(batch) {
   };
 }
 
+function buildCampaignMatcher(campaignId) {
+  const camp = DB.getCampaign(campaignId);
+  if (!camp) return null;
+  if (camp.drafts_manifest && Array.isArray(camp.drafts_manifest.drafts) && camp.drafts_manifest.drafts.length > 0) {
+    return buildLatestBatchMatcher(camp.drafts_manifest);
+  }
+  // Fallback for older campaigns saved before drafts_manifest: match by accounts + lead emails
+  const allowedAccounts = new Set(
+    (camp.draft_breakdown || [])
+      .filter(b => b && b.email && b.status === 'success')
+      .map(b => b.email.toLowerCase())
+  );
+  const leadEmails = new Set();
+  (camp.leads || []).forEach(l => {
+    if (Array.isArray(l.emails)) {
+      l.emails.forEach(e => leadEmails.add(String(e || '').trim().toLowerCase()));
+    } else if (l.email) {
+      String(l.email).split(/[,;]+/).forEach(e => {
+        const cleaned = e.trim().toLowerCase();
+        if (cleaned) leadEmails.add(cleaned);
+      });
+    }
+  });
+  return {
+    allowedAccounts,
+    matches(accountEmail, msg) {
+      const accLower = (accountEmail || '').toLowerCase();
+      if (allowedAccounts.size > 0 && !allowedAccounts.has(accLower)) return false;
+      if (leadEmails.size === 0) return true;
+      const toList = (msg?.envelope?.to || []).map(t => (t.address || '').toLowerCase()).filter(Boolean);
+      return toList.some(addr => leadEmails.has(addr));
+    }
+  };
+}
+
 app.get('/api/drafts/latest-batch', (req, res) => {
   return res.json({ success: true, batch: DB.getLatestDraftBatch() });
 });
 
 // List drafts currently in IMAP Drafts folders for selected accounts
 app.post('/api/drafts/list', async (req, res) => {
-  const { imapCredentials = [], limitPerAccount = 500, onlyToday = false, latestBatchOnly = false } = req.body || {};
+  const { imapCredentials = [], limitPerAccount = 500, onlyToday = false, latestBatchOnly = false, campaignId = null } = req.body || {};
   let accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
   if (!accounts || accounts.length === 0) {
     return res.status(400).json({ error: 'No sender accounts selected or configured.' });
   }
 
-  const batchMatcher = latestBatchOnly ? buildLatestBatchMatcher(DB.getLatestDraftBatch()) : null;
+  const batchMatcher = campaignId
+    ? buildCampaignMatcher(campaignId)
+    : (latestBatchOnly ? buildLatestBatchMatcher(DB.getLatestDraftBatch()) : null);
   if (batchMatcher && batchMatcher.allowedAccounts.size > 0) {
     const filteredAccs = accounts.filter(a => batchMatcher.allowedAccounts.has((a.user || a.email || '').trim().toLowerCase()));
     if (filteredAccs.length > 0) accounts = filteredAccs;
@@ -1171,6 +1212,7 @@ app.post('/api/drafts/start-job', async (req, res) => {
     delayMs = 2000,
     onlyToday = true,
     latestBatchOnly = false,
+    campaignId = null,
     deleteAfterSend = true,
     tzOffsetMinutes = 0
   } = req.body || {};
@@ -1180,7 +1222,9 @@ app.post('/api/drafts/start-job', async (req, res) => {
     return res.status(400).json({ success: false, error: 'No sender accounts selected or configured.' });
   }
 
-  const batchMatcher = latestBatchOnly ? buildLatestBatchMatcher(DB.getLatestDraftBatch()) : null;
+  const batchMatcher = campaignId
+    ? buildCampaignMatcher(campaignId)
+    : (latestBatchOnly ? buildLatestBatchMatcher(DB.getLatestDraftBatch()) : null);
   if (batchMatcher && batchMatcher.allowedAccounts.size > 0) {
     const filteredAccs = accounts.filter(a => batchMatcher.allowedAccounts.has((a.user || a.email || '').trim().toLowerCase()));
     if (filteredAccs.length > 0) accounts = filteredAccs;

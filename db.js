@@ -236,6 +236,24 @@ module.exports = {
     return campaign;
   },
 
+  saveCampaignDraftsManifest(id, { accounts = [], drafts = [] }) {
+    const data = readDB();
+    const campaign = data.campaigns.find(c => c.id === id);
+    if (!campaign) return null;
+    campaign.drafts_manifest = {
+      updatedAt: new Date().toISOString(),
+      accounts: Array.from(new Set(accounts.map(a => String(a || '').trim().toLowerCase()).filter(Boolean))),
+      drafts: drafts.map(d => ({
+        accountEmail: (d.accountEmail || '').trim().toLowerCase(),
+        toEmail: (d.toEmail || '').trim().toLowerCase(),
+        subject: d.subject || '',
+        messageId: d.messageId || null
+      }))
+    };
+    writeDB(data);
+    return campaign.drafts_manifest;
+  },
+
   updateLeadDraftAccount(leadId, accountId) {
     const data = readDB();
     const lead = data.leads.find(l => l.id === leadId);
