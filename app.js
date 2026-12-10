@@ -733,8 +733,10 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       // Step 2: Trigger IMAP Draft Appends
       const trackingToggle = document.getElementById('enable-tracking-toggle');
       const trackingUrlEl = document.getElementById('tracking-base-url');
+      const skipExistingEl = document.getElementById('skip-existing-drafts-toggle');
       const enableTracking = !!(trackingToggle && trackingToggle.checked);
       const trackingBaseUrl = (trackingUrlEl && trackingUrlEl.value.trim()) || window.location.origin;
+      const skipExistingDrafts = skipExistingEl ? skipExistingEl.checked : true;
 
       const saveData = await runSaveDraftsJobWithPolling(
         createData.campaignId,
@@ -744,7 +746,8 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
           twoDraftsPerLead,
           secondTemplate,
           enableTracking,
-          trackingBaseUrl
+          trackingBaseUrl,
+          skipExistingDrafts
         },
         DOM.saveImapDraftsBtn,
         'Saving Drafts'
@@ -2197,8 +2200,10 @@ ${d.body}`;
 
     const trackingToggle = document.getElementById('enable-tracking-toggle');
     const trackingUrlEl = document.getElementById('tracking-base-url');
+    const skipExistingEl = document.getElementById('skip-existing-drafts-toggle');
     const enableTracking = !!(trackingToggle && trackingToggle.checked);
     const trackingBaseUrl = (trackingUrlEl && trackingUrlEl.value.trim()) || window.location.origin;
+    const skipExistingDrafts = skipExistingEl ? skipExistingEl.checked : true;
 
     const redraftBtn = document.getElementById('redraft-campaign-btn');
     if (redraftBtn) {
@@ -2216,6 +2221,7 @@ ${d.body}`;
           secondTemplate,
           enableTracking,
           trackingBaseUrl,
+          skipExistingDrafts,
           template: {
             subject: DOM.templateSubject.value,
             body: DOM.templateBody.value

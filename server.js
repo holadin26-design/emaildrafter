@@ -186,6 +186,7 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
     secondTemplate = null,
     enableTracking = false,
     trackingBaseUrl = '',
+    skipExistingDrafts = false,
     template = null,
     valueProp = undefined,
     senderName = undefined
@@ -230,7 +231,8 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
     twoDraftsPerLead,
     secondTemplate,
     enableTracking,
-    resolvedBaseUrl
+    resolvedBaseUrl,
+    skipExistingDrafts: !!skipExistingDrafts
   });
 
   return res.json({
@@ -244,6 +246,62 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
 
 const saveDraftsJobs = new Map();
 
+async function collectExistingTodayDraftsMap(accountLeadMap) {
+  const existingMap = new Map(); // toEmailLower -> { accountEmail, toEmail, subject, messageId }
+  await Promise.all(Array.from(accountLeadMap.values()).map(async ({ account }) => {
+    const user = (account.user || account.email || '').trim();
+    const pass = account.password || account.appPassword;
+    const host = account.host || 'imap.gmail.com';
+    const port = account.port || 993;
+    if (!user || !pass) return;
+
+    const client = new ImapFlow({
+      host, port, secure: true, auth: { user, pass }, logger: false,
+      connectionTimeout: 20000, greetingTimeout: 20000, socketTimeout: 30000
+    });
+    try {
+      await client.connect();
+      const draftsFolder = await detectDraftsMailbox(client);
+      await client.mailboxOpen(draftsFolder, { readOnly: true });
+      let uids = [];
+      try {
+        uids = await client.search({ since: new Date(Date.now() - 2 * 86400000) }, { uid: true });
+      } catch {
+        uids = await client.search({ all: true }, { uid: true });
+      }
+      uids.sort((a, b) => a - b);
+      const slice = uids.slice(-500);
+      if (slice.length > 0) {
+        for await (const msg of client.fetch(slice.join(','), { envelope: true, internalDate: true, uid: true }, { uid: true })) {
+          if (!msg?.envelope) continue;
+          const internalIso = msg.internalDate && !Number.isNaN(new Date(msg.internalDate).getTime())
+            ? new Date(msg.internalDate).toISOString()
+            : null;
+          const envIso = msg.envelope.date && !Number.isNaN(new Date(msg.envelope.date).getTime())
+            ? new Date(msg.envelope.date).toISOString()
+            : null;
+          if (!isSameUtcOrLocalDay(internalIso) && !isSameUtcOrLocalDay(envIso)) continue;
+          const toList = (msg.envelope.to || []).map(t => (t.address || '').trim().toLowerCase()).filter(Boolean);
+          for (const addr of toList) {
+            if (!existingMap.has(addr)) {
+              existingMap.set(addr, {
+                accountEmail: user,
+                toEmail: addr,
+                subject: msg.envelope.subject || '',
+                messageId: msg.envelope.messageId || null
+              });
+            }
+          }
+        }
+      }
+      await client.logout();
+    } catch {
+      try { await client.logout(); } catch {}
+    }
+  }));
+  return existingMap;
+}
+
 async function executeSaveDraftsParallel({
   id,
   campaign,
@@ -252,11 +310,13 @@ async function executeSaveDraftsParallel({
   secondTemplate,
   enableTracking,
   resolvedBaseUrl,
+  skipExistingDrafts = false,
   job = null
 }) {
   const summary = [];
   const warnings = [];
   const batchDrafts = [];
+  const existingTodayMap = skipExistingDrafts ? await collectExistingTodayDraftsMap(accountLeadMap) : new Map();
 
   await Promise.all(Array.from(accountLeadMap.entries()).map(async ([accId, { account, leads }]) => {
     if (leads.length === 0) return;
@@ -315,6 +375,20 @@ async function executeSaveDraftsParallel({
           const toEmail = Array.isArray(lead.emails) && lead.emails.length > 0
             ? lead.emails.join(', ')
             : (lead.email || '');
+
+          if (skipExistingDrafts && existingTodayMap.size > 0) {
+            const candidateAddrs = toEmail.split(/[,;]+/).map(e => e.trim().toLowerCase()).filter(Boolean);
+            const matchedExisting = candidateAddrs.map(a => existingTodayMap.get(a)).find(Boolean);
+            if (matchedExisting) {
+              batchDrafts.push(matchedExisting);
+              if (job) job.skippedCount = (job.skippedCount || 0) + 1;
+              if (job) {
+                job.processedLeads++;
+                job.draftsAddedTotal = batchDrafts.length;
+              }
+              continue;
+            }
+          }
 
           const ctx = {
             first_name: lead.first_name || lead.firstName || 'there',
@@ -429,7 +503,10 @@ async function executeSaveDraftsParallel({
   }));
 
   DB.updateCampaignDraftBreakdown(id, summary);
-  const successAccounts = summary.filter(s => s.status === 'success').map(s => s.email);
+  const successAccounts = Array.from(new Set([
+    ...summary.filter(s => s.status === 'success').map(s => s.email),
+    ...batchDrafts.map(d => d.accountEmail).filter(Boolean)
+  ]));
   if (batchDrafts.length > 0) {
     DB.saveCampaignDraftsManifest(id, { accounts: successAccounts, drafts: batchDrafts });
   }
@@ -455,6 +532,7 @@ app.post('/api/campaigns/:id/start-save-drafts', async (req, res) => {
     secondTemplate = null,
     enableTracking = false,
     trackingBaseUrl = '',
+    skipExistingDrafts = false,
     template = null,
     valueProp = undefined,
     senderName = undefined
@@ -510,6 +588,7 @@ app.post('/api/campaigns/:id/start-save-drafts', async (req, res) => {
         secondTemplate,
         enableTracking,
         resolvedBaseUrl,
+        skipExistingDrafts: !!skipExistingDrafts,
         job
       });
       job.summary = result.summary;
