@@ -736,21 +736,19 @@ Liam, Pulse Metrics, liam@pulse.io, featured on TechCrunch startup showcase`;
       const enableTracking = !!(trackingToggle && trackingToggle.checked);
       const trackingBaseUrl = (trackingUrlEl && trackingUrlEl.value.trim()) || window.location.origin;
 
-      const saveRes = await fetch(`${API_BASE_URL}/campaigns/${createData.campaignId}/save-drafts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const saveData = await runSaveDraftsJobWithPolling(
+        createData.campaignId,
+        {
           force: true,
           imapCredentials: selectedAccounts,
           twoDraftsPerLead,
           secondTemplate,
           enableTracking,
           trackingBaseUrl
-        })
-      });
-
-      const saveData = await saveRes.json();
-      if (!saveData.success) throw new Error(saveData.error || 'Failed to save IMAP drafts');
+        },
+        DOM.saveImapDraftsBtn,
+        'Saving Drafts'
+      );
 
       // Also generate preview
       generateCampaign();
@@ -2209,10 +2207,9 @@ ${d.body}`;
     }
 
     try {
-      const res = await fetch(`${API_BASE_URL}/campaigns/${encodeURIComponent(campaignId)}/save-drafts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await runSaveDraftsJobWithPolling(
+        campaignId,
+        {
           force: true,
           imapCredentials: selectedAccounts,
           twoDraftsPerLead,
@@ -2225,24 +2222,56 @@ ${d.body}`;
           },
           valueProp: DOM.valuePropInput.value,
           senderName: DOM.senderNameInput.value
-        })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to re-draft campaign');
-      }
+        },
+        redraftBtn,
+        'Re-Drafting'
+      );
 
       generateCampaign();
       renderImapBreakdown(data.summary, state.parsedContacts.length);
       if (data.latestBatch) applyLatestBatchSelection(data.latestBatch);
       loadSavedCampaignsList();
       showToast(`Re-drafted campaign with new subject & copy!`, 'success');
+      if (data.warnings && data.warnings.length > 0) {
+        showToast(data.warnings[0], 'info');
+      }
     } catch (err) {
       showToast(`Re-Draft Error: ${err.message}`, 'info');
     } finally {
       if (redraftBtn) {
         redraftBtn.disabled = false;
         redraftBtn.textContent = '♻ Re-Draft Loaded Campaign with New Subject & Copy';
+      }
+    }
+  }
+
+  async function runSaveDraftsJobWithPolling(campaignId, payload, btnEl, label = 'Saving Drafts') {
+    const startRes = await fetch(`${API_BASE_URL}/campaigns/${encodeURIComponent(campaignId)}/start-save-drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const startData = await startRes.json();
+    if (!startRes.ok || !startData.success) {
+      throw new Error(startData.error || 'Failed to start save-drafts job');
+    }
+
+    while (true) {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      const statusRes = await fetch(`${API_BASE_URL}/campaigns/${encodeURIComponent(campaignId)}/save-drafts-status`);
+      const statusData = await statusRes.json();
+      if (!statusRes.ok || !statusData.success || !statusData.job) {
+        throw new Error(statusData.error || 'Failed to check save-drafts status');
+      }
+      const job = statusData.job;
+      if (btnEl) {
+        btnEl.textContent = `⏳ ${label}: ${job.processedLeads || 0} / ${job.totalLeads || 0} leads (${job.draftsAddedTotal || 0} drafts)...`;
+      }
+      if (job.status === 'completed') {
+        return job;
+      }
+      if (job.status === 'error') {
+        throw new Error(job.error || 'Save-drafts job failed');
       }
     }
   }

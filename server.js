@@ -223,8 +223,43 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
     accountLeadMap.get(accList[i % accList.length]).leads.push(lead);
   });
 
-  for (const [accId, { account, leads }] of accountLeadMap.entries()) {
-    if (leads.length === 0) continue;
+  const saveResult = await executeSaveDraftsParallel({
+    id,
+    campaign,
+    accountLeadMap,
+    twoDraftsPerLead,
+    secondTemplate,
+    enableTracking,
+    resolvedBaseUrl
+  });
+
+  return res.json({
+    success: true,
+    message: `Generated ${saveResult.summary.reduce((a, b) => a + b.draftsAdded, 0)} drafts.`,
+    summary: saveResult.summary,
+    latestBatch: saveResult.latestBatch,
+    warnings: saveResult.warnings.length > 0 ? saveResult.warnings : undefined
+  });
+});
+
+const saveDraftsJobs = new Map();
+
+async function executeSaveDraftsParallel({
+  id,
+  campaign,
+  accountLeadMap,
+  twoDraftsPerLead,
+  secondTemplate,
+  enableTracking,
+  resolvedBaseUrl,
+  job = null
+}) {
+  const summary = [];
+  const warnings = [];
+  const batchDrafts = [];
+
+  await Promise.all(Array.from(accountLeadMap.entries()).map(async ([accId, { account, leads }]) => {
+    if (leads.length === 0) return;
     const user = account.user || account.email;
     const pass = account.password || account.appPassword;
     const host = account.host || 'imap.gmail.com';
@@ -233,117 +268,165 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
     if (!pass) {
       warnings.push(`${user} skipped: no password.`);
       summary.push({ accountId: accId, email: user, draftsAdded: 0, status: 'failed_missing_password' });
-      continue;
+      if (job) job.processedLeads += leads.length;
+      return;
     }
 
-    const client = new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false });
+    let client = null;
+    let draftsFolder = null;
     let draftsAdded = 0;
 
-    try {
+    const connectImap = async () => {
+      if (client && client.usable) return;
+      if (client) {
+        try { await client.logout(); } catch {}
+      }
+      client = new ImapFlow({
+        host,
+        port,
+        secure: true,
+        auth: { user, pass },
+        logger: false,
+        connectionTimeout: 20000,
+        greetingTimeout: 20000,
+        socketTimeout: 30000
+      });
       await client.connect();
-      const draftsFolder = await detectDraftsMailbox(client);
+      draftsFolder = await detectDraftsMailbox(client);
+    };
+
+    const appendWithRetry = async (rawMime) => {
+      try {
+        await connectImap();
+        await client.append(draftsFolder, rawMime, ['\\Draft']);
+      } catch (err) {
+        try { if (client) await client.logout(); } catch {}
+        client = null;
+        await connectImap();
+        await client.append(draftsFolder, rawMime, ['\\Draft']);
+      }
+    };
+
+    try {
+      await connectImap();
 
       for (const lead of leads) {
-        const toEmail = Array.isArray(lead.emails) && lead.emails.length > 0
-          ? lead.emails.join(', ')
-          : (lead.email || '');
+        try {
+          const toEmail = Array.isArray(lead.emails) && lead.emails.length > 0
+            ? lead.emails.join(', ')
+            : (lead.email || '');
 
-        const ctx = {
-          first_name: lead.first_name || lead.firstName || 'there',
-          company_name: lead.company_name || lead.company || 'your team',
-          email: toEmail,
-          trigger: lead.trigger_note || lead.trigger || 'doing great work',
-          value_prop: campaign.value_prop || '',
-          sender_name: campaign.sender_name || account.senderName || user
-        };
+          const ctx = {
+            first_name: lead.first_name || lead.firstName || 'there',
+            company_name: lead.company_name || lead.company || 'your team',
+            email: toEmail,
+            trigger: lead.trigger_note || lead.trigger || 'doing great work',
+            value_prop: campaign.value_prop || '',
+            sender_name: campaign.sender_name || account.senderName || user
+          };
 
-        const rawSubject = campaign.template?.subject || 'Quick idea for {{company_name}}';
-        const rawBody = campaign.template?.body || 'Hi {{first_name}},\n\nNoticed {{company_name}} has been {{trigger}}.\n\n{{value_prop}}\n\nBest,\n{{sender_name}}';
+          const rawSubject = campaign.template?.subject || 'Quick idea for {{company_name}}';
+          const rawBody = campaign.template?.body || 'Hi {{first_name}},\n\nNoticed {{company_name}} has been {{trigger}}.\n\n{{value_prop}}\n\nBest,\n{{sender_name}}';
 
-        const subject = fillTemplateVars(rawSubject, ctx);
-        const body = fillTemplateVars(rawBody, ctx);
-        const fromName = campaign.sender_name || user.split('@')[0];
-        const domain = (user.split('@')[1] || 'localhost').trim();
-        const uniqueToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-        const msgId1 = `<draft1-${uniqueToken}@${domain}>`;
+          const subject = fillTemplateVars(rawSubject, ctx);
+          const body = fillTemplateVars(rawBody, ctx);
+          const fromName = campaign.sender_name || user.split('@')[0];
+          const domain = (user.split('@')[1] || 'localhost').trim();
+          const uniqueToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+          const msgId1 = `<draft1-${uniqueToken}@${domain}>`;
 
-        let bodyHtml1;
-        if (enableTracking) {
-          const tid1 = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-          DB.saveTrackingRecord({
-            id: tid1,
-            campaignId: id,
-            leadEmail: toEmail,
-            leadName: ctx.first_name,
-            companyName: ctx.company_name,
-            accountEmail: user,
-            subject,
-            draftNumber: 1,
-            messageId: msgId1
-          });
-          bodyHtml1 = buildTrackedHtml(body, `${resolvedBaseUrl}/api/track/open/${tid1}.png`);
-        }
-
-        const rawMime1 = await buildRfc822Message({
-          fromName,
-          fromEmail: user, toEmail, subject,
-          bodyText: body,
-          bodyHtml: bodyHtml1,
-          messageId: msgId1
-        });
-
-        await client.append(draftsFolder, rawMime1, ['\\Draft']);
-        draftsAdded++;
-        batchDrafts.push({ accountEmail: user, toEmail, subject, messageId: msgId1 });
-
-        if (twoDraftsPerLead && secondTemplate && secondTemplate.body && secondTemplate.body.trim()) {
-          const customSubj2 = secondTemplate.subject ? fillTemplateVars(secondTemplate.subject, ctx).trim() : '';
-          const subject2 = customSubj2 || (subject.toLowerCase().startsWith('re:') ? subject : `Re: ${subject}`);
-          const body2 = fillTemplateVars(secondTemplate.body, ctx);
-          const msgId2 = `<draft2-${uniqueToken}@${domain}>`;
-
-          let bodyHtml2;
+          let bodyHtml1;
           if (enableTracking) {
-            const tid2 = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+            const tid1 = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
             DB.saveTrackingRecord({
-              id: tid2,
+              id: tid1,
               campaignId: id,
               leadEmail: toEmail,
               leadName: ctx.first_name,
               companyName: ctx.company_name,
               accountEmail: user,
-              subject: subject2,
-              draftNumber: 2,
-              messageId: msgId2
+              subject,
+              draftNumber: 1,
+              messageId: msgId1
             });
-            bodyHtml2 = buildTrackedHtml(body2, `${resolvedBaseUrl}/api/track/open/${tid2}.png`);
+            bodyHtml1 = buildTrackedHtml(body, `${resolvedBaseUrl}/api/track/open/${tid1}.png`);
           }
 
-          const rawMime2 = await buildRfc822Message({
+          const rawMime1 = await buildRfc822Message({
             fromName,
-            fromEmail: user, toEmail, subject: subject2,
-            bodyText: body2,
-            bodyHtml: bodyHtml2,
-            messageId: msgId2,
-            inReplyTo: msgId1,
-            references: msgId1
+            fromEmail: user, toEmail, subject,
+            bodyText: body,
+            bodyHtml: bodyHtml1,
+            messageId: msgId1
           });
 
-          await client.append(draftsFolder, rawMime2, ['\\Draft']);
+          await appendWithRetry(rawMime1);
           draftsAdded++;
-          batchDrafts.push({ accountEmail: user, toEmail, subject: subject2, messageId: msgId2 });
-        }
+          batchDrafts.push({ accountEmail: user, toEmail, subject, messageId: msgId1 });
 
-        DB.updateLeadDraftAccount(lead.id, accId);
+          if (twoDraftsPerLead && secondTemplate && secondTemplate.body && secondTemplate.body.trim()) {
+            const customSubj2 = secondTemplate.subject ? fillTemplateVars(secondTemplate.subject, ctx).trim() : '';
+            const subject2 = customSubj2 || (subject.toLowerCase().startsWith('re:') ? subject : `Re: ${subject}`);
+            const body2 = fillTemplateVars(secondTemplate.body, ctx);
+            const msgId2 = `<draft2-${uniqueToken}@${domain}>`;
+
+            let bodyHtml2;
+            if (enableTracking) {
+              const tid2 = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+              DB.saveTrackingRecord({
+                id: tid2,
+                campaignId: id,
+                leadEmail: toEmail,
+                leadName: ctx.first_name,
+                companyName: ctx.company_name,
+                accountEmail: user,
+                subject: subject2,
+                draftNumber: 2,
+                messageId: msgId2
+              });
+              bodyHtml2 = buildTrackedHtml(body2, `${resolvedBaseUrl}/api/track/open/${tid2}.png`);
+            }
+
+            const rawMime2 = await buildRfc822Message({
+              fromName,
+              fromEmail: user, toEmail, subject: subject2,
+              bodyText: body2,
+              bodyHtml: bodyHtml2,
+              messageId: msgId2,
+              inReplyTo: msgId1,
+              references: msgId1
+            });
+
+            await appendWithRetry(rawMime2);
+            draftsAdded++;
+            batchDrafts.push({ accountEmail: user, toEmail, subject: subject2, messageId: msgId2 });
+          }
+
+          DB.updateLeadDraftAccount(lead.id, accId);
+        } catch (leadErr) {
+          warnings.push(`${user} (${lead.email || lead.id}): ${leadErr.message}`);
+        }
+        if (job) {
+          job.processedLeads++;
+          job.draftsAddedTotal = batchDrafts.length;
+        }
       }
 
-      await client.logout();
-      summary.push({ accountId: accId, email: user, draftsAdded, draftsFolder, status: 'success' });
+      try { await client.logout(); } catch {}
+      summary.push({
+        accountId: accId,
+        email: user,
+        draftsAdded,
+        draftsFolder,
+        status: draftsAdded > 0 ? 'success' : 'failed'
+      });
     } catch (err) {
+      try { if (client) await client.logout(); } catch {}
       warnings.push(`${user}: ${err.message}`);
       summary.push({ accountId: accId, email: user, draftsAdded, status: 'failed', error: err.message });
+      if (job) job.processedLeads += leads.length;
     }
-  }
+  }));
 
   DB.updateCampaignDraftBreakdown(id, summary);
   const successAccounts = summary.filter(s => s.status === 'success').map(s => s.email);
@@ -359,13 +442,93 @@ app.post('/api/campaigns/:id/save-drafts', async (req, res) => {
       })
     : null;
 
-  return res.json({
-    success: true,
-    message: `Generated ${summary.reduce((a, b) => a + b.draftsAdded, 0)} drafts.`,
-    summary,
-    latestBatch,
-    warnings: warnings.length > 0 ? warnings : undefined
+  return { summary, latestBatch, warnings };
+}
+
+// Background save-drafts endpoints (avoids Nginx 60s 504 timeouts on large lead lists)
+app.post('/api/campaigns/:id/start-save-drafts', async (req, res) => {
+  const { id } = req.params;
+  const {
+    force = false,
+    imapCredentials = [],
+    twoDraftsPerLead = false,
+    secondTemplate = null,
+    enableTracking = false,
+    trackingBaseUrl = '',
+    template = null,
+    valueProp = undefined,
+    senderName = undefined
+  } = req.body || {};
+  const resolvedBaseUrl = (trackingBaseUrl || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+
+  let campaign = DB.getCampaign(id);
+  if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
+  if (template && (template.subject || template.body)) {
+    DB.updateCampaignTemplate(id, { template, valueProp, senderName });
+    campaign = DB.getCampaign(id);
+  }
+  if (campaign.status !== 'draft' && !force) {
+    return res.status(400).json({ error: `Campaign status is ${campaign.status}` });
+  }
+
+  let accounts = imapCredentials.length > 0 ? imapCredentials : DB.getAllAccounts();
+  if (!accounts || accounts.length === 0) {
+    return res.status(400).json({ error: 'No IMAP accounts configured.' });
+  }
+
+  const accountLeadMap = new Map();
+  accounts.forEach(acc => {
+    const accId = DB.upsertAccount(acc);
+    accountLeadMap.set(accId, { account: acc, accountId: accId, leads: [] });
   });
+
+  const accList = Array.from(accountLeadMap.keys());
+  campaign.leads.forEach((lead, i) => {
+    accountLeadMap.get(accList[i % accList.length]).leads.push(lead);
+  });
+
+  const job = {
+    campaignId: id,
+    status: 'running',
+    totalLeads: campaign.leads.length,
+    processedLeads: 0,
+    draftsAddedTotal: 0,
+    summary: [],
+    latestBatch: null,
+    warnings: [],
+    error: null
+  };
+  saveDraftsJobs.set(id, job);
+
+  setImmediate(async () => {
+    try {
+      const result = await executeSaveDraftsParallel({
+        id,
+        campaign,
+        accountLeadMap,
+        twoDraftsPerLead,
+        secondTemplate,
+        enableTracking,
+        resolvedBaseUrl,
+        job
+      });
+      job.summary = result.summary;
+      job.latestBatch = result.latestBatch;
+      job.warnings = result.warnings;
+      job.status = 'completed';
+    } catch (err) {
+      job.status = 'error';
+      job.error = err.message;
+    }
+  });
+
+  return res.json({ success: true, job });
+});
+
+app.get('/api/campaigns/:id/save-drafts-status', (req, res) => {
+  const job = saveDraftsJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ success: false, error: 'Save-drafts job not found' });
+  return res.json({ success: true, job });
 });
 
 // ─────────────────────────────────────────
